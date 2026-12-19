@@ -42,14 +42,26 @@ import type {
 } from '../types';
 import {
   calculateLateMinutes,
+  findUnlinkedPaidInvoices,
   generateId,
   getCurrentTimeHHMM,
   getLocalDateStr,
   getMonthKey,
   isFriday,
   isHalfDayPenalty,
+  sanitizeInvoiceItems,
   sortAndNumberCustomers,
 } from '../utils/calculations';
+import {
+  normalizeNameKey,
+  planCustomerImport,
+  planProductImport,
+  planZoneImport,
+  type ImportMode,
+  type ParsedCustomerRow,
+  type ParsedProductRow,
+  type ParsedZoneRow,
+} from '../utils/excelParsers';
 import {
   consumeQueuedSeenAlertIds,
   playAlertTone,
@@ -217,22 +229,40 @@ export interface AppContextValue {
   addProduct: (p: Omit<Product, 'id'>) => Promise<void>;
   updateProduct: (id: string, p: Partial<Omit<Product, 'id'>>) => Promise<void>;
   deleteProduct: (id: string) => Promise<void>;
+  importProducts: (
+    rows: ParsedProductRow[],
+    mode: ImportMode
+  ) => Promise<{ created: number; updated: number; skipped: number; newCategories: number }>;
 
   // Mutations — Customers
   addCustomer: (c: Omit<Customer, 'id' | 'invoiceCount' | 'debt' | 'totalSpent'> & { debt?: number }) => Promise<Customer>;
   updateCustomer: (id: string, c: Partial<Omit<Customer, 'id'>>) => Promise<void>;
   deleteCustomer: (id: string) => Promise<void>;
   payCustomerDebt: (customerId: string, amount: number, note?: string) => Promise<void>;
+  importCustomers: (
+    rows: ParsedCustomerRow[],
+    mode: ImportMode
+  ) => Promise<{ created: number; updated: number; skipped: number }>;
 
   // Mutations — Invoices & Cashflow
   saveInvoice: (payload: SaveInvoicePayload) => Promise<Invoice>;
-  addTransaction: (t: { type: 'income' | 'expense'; category: string; amount: number; description: string; dateStr?: string }) => Promise<void>;
+  deleteInvoice: (invoiceId: string) => Promise<void>;
+  collectInvoiceRemaining: (invoiceId: string, amount?: number) => Promise<void>;
+  linkInvoiceToAccounts: (invoiceId: string) => Promise<void>;
+  openInvoiceId: string | null;
+  openInvoiceInEditor: (invoiceId: string) => void;
+  clearOpenInvoice: () => void;
+  addTransaction: (t: { type: 'income' | 'expense'; category: string; amount: number; description: string; dateStr?: string; referenceId?: string }) => Promise<void>;
   deleteTransaction: (id: string) => Promise<void>;
 
   // Mutations — Delivery Zones & Couriers
   addDeliveryZone: (z: Omit<DeliveryZone, 'id'>) => Promise<void>;
   updateDeliveryZone: (id: string, z: Partial<Omit<DeliveryZone, 'id'>>) => Promise<void>;
   deleteDeliveryZone: (id: string) => Promise<void>;
+  importDeliveryZones: (
+    rows: ParsedZoneRow[],
+    mode: ImportMode
+  ) => Promise<{ created: number; updated: number; skipped: number }>;
   addCourier: (c: Omit<Courier, 'id'>) => Promise<void>;
   updateCourier: (id: string, c: Partial<Omit<Courier, 'id'>>) => Promise<void>;
   deleteCourier: (id: string) => Promise<void>;
@@ -301,12 +331,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [activeBanner, setActiveBanner] = useState<AlertEvent | null>(null);
   const [showQuickExpense, setShowQuickExpense] = useState(false);
   const [showQuickAdvance, setShowQuickAdvance] = useState(false);
+  const [openInvoiceId, setOpenInvoiceId] = useState<string | null>(null);
 
   const bannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const seenAlertIdsRef = useRef<Set<string>>(new Set(init.alerts.map((a) => a.id)));
   const firstAlertSnapshotRef = useRef(true);
   const themeSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const autoSyncedUidRef = useRef<string | null>(null);
+  const cloudTxIdsRef = useRef<Set<string>>(new Set());
+  const cloudAdvIdsRef = useRef<Set<string>>(new Set());
+  const reconciledKeyRef = useRef<string>('');
 
   const todayStr = getLocalDateStr(now);
   const monthKey = getMonthKey(now);
@@ -484,6 +518,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
     });
     listen<Transaction>('transactions', setTransactions, 200, (items) => {
+      cloudTxIdsRef.current = new Set(items.map((x) => x.id));
       if (items.length > 0) {
         items.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
         setTransactions(items);
@@ -499,6 +534,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
     });
     listen<SalaryAdvance>('advances', setAdvances, 150, (items) => {
+      cloudAdvIdsRef.current = new Set(items.map((x) => x.id));
       if (items.length > 0) {
         items.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
         setAdvances(items);
@@ -834,25 +870,25 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           )
         );
       });
+      // Only upload new immutable advances & transactions (Firestore rules forbid updates on them)
       advances.slice(0, 60).forEach((adv) => {
+        if (cloudAdvIdsRef.current.has(adv.id)) return;
         ops.push((b) =>
-          b.set(
-            doc(db, 'users', ownerId, 'advances', adv.id),
-            {
-              employeeId: adv.employeeId,
-              employeeName: adv.employeeName.slice(0, 150),
-              amount: Math.max(0.01, Number(adv.amount) || 0.01),
-              dateStr: adv.dateStr,
-              monthKey: adv.monthKey,
-              ...(adv.reason ? { reason: adv.reason.slice(0, 300) } : {}),
-              ownerId,
-              createdAt: serverTimestamp(),
-            },
-            { merge: true }
-          )
+          b.set(doc(db, 'users', ownerId, 'advances', adv.id), {
+            employeeId: adv.employeeId,
+            employeeName: adv.employeeName.slice(0, 150),
+            amount: Math.max(0.01, Number(adv.amount) || 0.01),
+            dateStr: adv.dateStr,
+            monthKey: adv.monthKey,
+            ...(adv.reason ? { reason: adv.reason.slice(0, 300) } : {}),
+            ownerId,
+            createdAt: serverTimestamp(),
+          })
         );
       });
       invoices.slice(0, 60).forEach((inv) => {
+        const cleanItems = sanitizeInvoiceItems(inv.items.slice(0, 50));
+        if (cleanItems.length === 0) return;
         ops.push((b) =>
           b.set(
             doc(db, 'users', ownerId, 'invoices', inv.id),
@@ -864,7 +900,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               customerAddress: (inv.customerAddress || '').slice(0, 300),
               customerType: inv.customerType,
               sellerName: (inv.sellerName || '').slice(0, 120),
-              items: inv.items.slice(0, 50),
+              items: cleanItems,
               subtotal: inv.subtotal,
               discount: inv.discount,
               ...(inv.hasDelivery !== undefined ? { hasDelivery: Boolean(inv.hasDelivery) } : {}),
@@ -887,22 +923,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           )
         );
       });
-      transactions.slice(0, 60).forEach((t) => {
+      transactions.slice(0, 80).forEach((t) => {
+        if (cloudTxIdsRef.current.has(t.id)) return;
         ops.push((b) =>
-          b.set(
-            doc(db, 'users', ownerId, 'transactions', t.id),
-            {
-              type: t.type,
-              category: t.category.slice(0, 80),
-              amount: Math.max(0.01, t.amount),
-              description: (t.description || '').slice(0, 300),
-              dateStr: t.dateStr,
-              ...(t.referenceId ? { referenceId: t.referenceId.slice(0, 128) } : {}),
-              ownerId,
-              createdAt: serverTimestamp(),
-            },
-            { merge: true }
-          )
+          b.set(doc(db, 'users', ownerId, 'transactions', t.id), {
+            type: t.type,
+            category: t.category.slice(0, 80),
+            amount: Math.max(0.01, t.amount),
+            description: (t.description || '').slice(0, 300),
+            dateStr: t.dateStr,
+            ...(t.referenceId ? { referenceId: t.referenceId.slice(0, 128) } : {}),
+            ownerId,
+            createdAt: serverTimestamp(),
+          })
         );
       });
       ops.push((b) =>
@@ -1194,8 +1227,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       amount: number;
       description: string;
       dateStr?: string;
+      referenceId?: string;
     }) => {
-      const amount = Math.max(0, Number(t.amount) || 0);
+      const amount = Math.round(Math.max(0, Number(t.amount) || 0) * 100) / 100;
       if (amount <= 0) return;
       const id = generateId('tx');
       const dateStr = t.dateStr || getLocalDateStr();
@@ -1207,6 +1241,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         amount,
         description: t.description.slice(0, 300),
         dateStr,
+        ...(t.referenceId ? { referenceId: t.referenceId.slice(0, 128) } : {}),
         createdAt: nowIso,
       };
       setTransactions((prev) => [record, ...prev]);
@@ -1219,11 +1254,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             amount: record.amount,
             description: record.description,
             dateStr: record.dateStr,
+            ...(record.referenceId ? { referenceId: record.referenceId } : {}),
             ownerId,
             createdAt: serverTimestamp(),
           });
+          cloudTxIdsRef.current.add(id);
         } catch (error) {
-          handleFirestoreError(error, OperationType.CREATE, `users/${ownerId}/transactions/${id}`);
+          console.error('Failed to persist transaction to cloud:', error);
         }
       }
       await triggerAlert(
@@ -1351,6 +1388,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }
       }
 
+      const cleanItems = sanitizeInvoiceItems(payload.items.slice(0, 50));
+
       const invoiceRecord: Invoice = {
         id: invId,
         invoiceNumber: payload.invoiceNumber,
@@ -1360,7 +1399,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         customerAddress: payload.customerAddress.trim(),
         customerType: payload.customerType,
         sellerName: payload.sellerName.trim(),
-        items: payload.items.slice(0, 50),
+        items: cleanItems,
         subtotal: payload.subtotal,
         discount: payload.discount,
         hasDelivery: Boolean(payload.hasDelivery),
@@ -1393,7 +1432,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             customerAddress: invoiceRecord.customerAddress.slice(0, 300),
             customerType: invoiceRecord.customerType,
             sellerName: invoiceRecord.sellerName.slice(0, 120),
-            items: invoiceRecord.items,
+            items: cleanItems,
             subtotal: invoiceRecord.subtotal,
             discount: invoiceRecord.discount,
             hasDelivery: Boolean(invoiceRecord.hasDelivery),
@@ -1413,7 +1452,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             updatedAt: serverTimestamp(),
           });
         } catch (error) {
-          handleFirestoreError(error, OperationType.CREATE, `users/${ownerId}/invoices/${invId}`);
+          // Do not abort recording income in accounts if cloud write hits a transient/rule error
+          console.error('Failed to persist invoice to cloud:', error);
         }
       }
 
@@ -1428,6 +1468,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               : ''
           }`,
           dateStr: payload.dateStr,
+          referenceId: invId,
         });
       } else {
         await triggerAlert(
@@ -1441,6 +1482,185 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     },
     [rawCustomers, addTransaction, triggerAlert]
   );
+
+  // Auto-reconcile any previously saved paid invoices missing from transactions (so accounts always reflect all paid invoices)
+  useEffect(() => {
+    const unlinked = findUnlinkedPaidInvoices(invoices, transactions);
+    if (unlinked.length === 0) return;
+    const key = unlinked.map((u) => `${u.invoice.id}:${u.missingAmount}`).join('|');
+    if (reconciledKeyRef.current === key) return;
+    reconciledKeyRef.current = key;
+
+    const ownerId = auth.currentUser?.uid;
+    const nowIso = new Date().toISOString();
+    const newTxs: Transaction[] = unlinked.map(({ invoice, missingAmount }) => ({
+      id: generateId('tx'),
+      type: 'income',
+      category: 'مبيعات فاتورة',
+      amount: missingAmount,
+      description: `فاتورة رقم ${invoice.invoiceNumber} - ${invoice.customerName}${
+        invoice.hasDelivery && invoice.deliveryZoneName
+          ? ` (توصيل: ${invoice.deliveryZoneName})`
+          : ''
+      }`,
+      dateStr: invoice.dateStr || getLocalDateStr(),
+      referenceId: invoice.id,
+      createdAt: nowIso,
+    }));
+
+    setTransactions((prev) => [...newTxs, ...prev]);
+
+    if (ownerId) {
+      for (const tx of newTxs) {
+        void setDoc(doc(db, 'users', ownerId, 'transactions', tx.id), {
+          type: tx.type,
+          category: tx.category,
+          amount: tx.amount,
+          description: tx.description,
+          dateStr: tx.dateStr,
+          referenceId: tx.referenceId,
+          ownerId,
+          createdAt: serverTimestamp(),
+        })
+          .then(() => {
+            cloudTxIdsRef.current.add(tx.id);
+          })
+          .catch((error) => {
+            console.error('Failed to persist reconciled transaction:', error);
+          });
+      }
+    }
+  }, [invoices, transactions]);
+
+  const linkInvoiceToAccounts = useCallback(
+    async (invoiceId: string) => {
+      const target = invoices.find((i) => i.id === invoiceId);
+      if (!target) return;
+      const missing = findUnlinkedPaidInvoices([target], transactions)[0]?.missingAmount || 0;
+      if (missing <= 0) return;
+      await addTransaction({
+        type: 'income',
+        category: 'مبيعات فاتورة',
+        amount: missing,
+        description: `فاتورة رقم ${target.invoiceNumber} - ${target.customerName}${
+          target.hasDelivery && target.deliveryZoneName
+            ? ` (توصيل: ${target.deliveryZoneName})`
+            : ''
+        }`,
+        dateStr: target.dateStr || getLocalDateStr(),
+        referenceId: target.id,
+      });
+    },
+    [invoices, transactions, addTransaction]
+  );
+
+  const collectInvoiceRemaining = useCallback(
+    async (invoiceId: string, amount?: number) => {
+      const target = invoices.find((i) => i.id === invoiceId);
+      if (!target || target.remaining <= 0) return;
+      const collect = Math.min(
+        target.remaining,
+        Math.max(0, amount !== undefined ? Number(amount) : target.remaining)
+      );
+      if (collect <= 0) return;
+
+      const nextPaid = Math.round((target.paid + collect) * 100) / 100;
+      const nextRemaining = Math.max(0, Math.round((target.total - nextPaid) * 100) / 100);
+      const nowIso = new Date().toISOString();
+
+      setInvoices((prev) =>
+        prev.map((inv) =>
+          inv.id === invoiceId
+            ? { ...inv, paid: nextPaid, remaining: nextRemaining, updatedAt: nowIso }
+            : inv
+        )
+      );
+
+      const ownerId = auth.currentUser?.uid;
+      if (ownerId) {
+        try {
+          await updateDoc(doc(db, 'users', ownerId, 'invoices', invoiceId), {
+            paid: nextPaid,
+            remaining: nextRemaining,
+            updatedAt: serverTimestamp(),
+          });
+        } catch (error) {
+          console.error('Failed to update invoice payment in cloud:', error);
+        }
+      }
+
+      const cust = rawCustomers.find((c) => c.id === target.customerId);
+      if (cust && cust.debt > 0) {
+        const nextDebt = Math.max(0, Math.round((cust.debt - collect) * 100) / 100);
+        await updateCustomer(cust.id, { debt: nextDebt });
+      }
+
+      await addTransaction({
+        type: 'income',
+        category: 'تحصيل متبقي فاتورة',
+        amount: collect,
+        description: `تحصيل متبقي فاتورة رقم ${target.invoiceNumber} - ${target.customerName}`,
+        dateStr: getLocalDateStr(),
+        referenceId: target.id,
+      });
+    },
+    [invoices, rawCustomers, updateCustomer, addTransaction]
+  );
+
+  const deleteInvoice = useCallback(
+    async (invoiceId: string) => {
+      const target = invoices.find((i) => i.id === invoiceId);
+      if (!target) return;
+
+      setInvoices((prev) => prev.filter((i) => i.id !== invoiceId));
+      const linkedTxs = transactions.filter(
+        (tx) =>
+          tx.type === 'income' &&
+          (tx.referenceId === invoiceId ||
+            (!tx.referenceId && target.invoiceNumber && tx.description?.includes(target.invoiceNumber)))
+      );
+      if (linkedTxs.length > 0) {
+        const linkedIds = new Set(linkedTxs.map((t) => t.id));
+        setTransactions((prev) => prev.filter((t) => !linkedIds.has(t.id)));
+      }
+
+      const cust = rawCustomers.find((c) => c.id === target.customerId);
+      if (cust) {
+        await updateCustomer(cust.id, {
+          invoiceCount: Math.max(0, cust.invoiceCount - 1),
+          debt: Math.max(0, Math.round((cust.debt - target.remaining) * 100) / 100),
+          totalSpent: Math.max(0, Math.round((cust.totalSpent - target.total) * 100) / 100),
+        });
+      }
+
+      const ownerId = auth.currentUser?.uid;
+      if (ownerId) {
+        try {
+          await deleteDoc(doc(db, 'users', ownerId, 'invoices', invoiceId));
+        } catch (error) {
+          console.error('Failed to delete invoice from cloud:', error);
+        }
+        for (const tx of linkedTxs) {
+          try {
+            await deleteDoc(doc(db, 'users', ownerId, 'transactions', tx.id));
+            cloudTxIdsRef.current.delete(tx.id);
+          } catch (error) {
+            console.error('Failed to delete linked transaction from cloud:', error);
+          }
+        }
+      }
+    },
+    [invoices, transactions, rawCustomers, updateCustomer]
+  );
+
+  const openInvoiceInEditor = useCallback((invoiceId: string) => {
+    setOpenInvoiceId(invoiceId);
+    setActiveSection('invoice');
+  }, []);
+
+  const clearOpenInvoice = useCallback(() => {
+    setOpenInvoiceId(null);
+  }, []);
 
   // --- Delivery Zones & Couriers ---
   const addDeliveryZone = useCallback(async (z: Omit<DeliveryZone, 'id'>) => {
@@ -1562,6 +1782,272 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
     }
   }, []);
+
+  // --- Bulk Excel Imports ---
+  const commitOpsInChunks = useCallback(
+    async (ops: Array<(batch: ReturnType<typeof writeBatch>) => void>, contextPath: string) => {
+      const ownerId = auth.currentUser?.uid;
+      if (!ownerId || ops.length === 0) return;
+      try {
+        for (let i = 0; i < ops.length; i += 350) {
+          const batch = writeBatch(db);
+          ops.slice(i, i + 350).forEach((fn) => fn(batch));
+          await batch.commit();
+        }
+      } catch (error) {
+        console.error(`Bulk import cloud sync failed for ${contextPath}:`, error);
+      }
+    },
+    []
+  );
+
+  const importDeliveryZones = useCallback(
+    async (
+      rows: ParsedZoneRow[],
+      mode: ImportMode
+    ): Promise<{ created: number; updated: number; skipped: number }> => {
+      const plan = planZoneImport(rows, deliveryZones, mode);
+      const nowIso = new Date().toISOString();
+      const createdRecords: DeliveryZone[] = plan.toCreate.map((z) => ({
+        id: generateId('zone'),
+        name: z.name.trim().slice(0, 120),
+        price: Math.max(0, Number(z.price) || 0),
+        notes: (z.notes || '').trim().slice(0, 300),
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      }));
+      const updateMap = new Map(plan.toUpdate.map((u) => [u.id, u.patch]));
+
+      setDeliveryZones((prev) => [
+        ...prev.map((item) => {
+          const patch = updateMap.get(item.id);
+          return patch ? { ...item, ...patch, updatedAt: nowIso } : item;
+        }),
+        ...createdRecords,
+      ]);
+
+      const ownerId = auth.currentUser?.uid;
+      if (ownerId) {
+        const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+        createdRecords.forEach((rec) => {
+          ops.push((b) =>
+            b.set(doc(db, 'users', ownerId, 'deliveryZones', rec.id), {
+              name: rec.name,
+              price: rec.price,
+              ...(rec.notes ? { notes: rec.notes } : {}),
+              ownerId,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            })
+          );
+        });
+        plan.toUpdate.forEach(({ id, patch }) => {
+          const payload: Record<string, unknown> = { updatedAt: serverTimestamp() };
+          if (patch.name !== undefined) payload.name = patch.name.slice(0, 120);
+          if (patch.price !== undefined) payload.price = Math.max(0, Number(patch.price) || 0);
+          if (patch.notes !== undefined) payload.notes = patch.notes.slice(0, 300);
+          ops.push((b) => b.update(doc(db, 'users', ownerId, 'deliveryZones', id), payload));
+        });
+        await commitOpsInChunks(ops, 'deliveryZones');
+      }
+
+      setLastSavedAt(nowIso);
+      return {
+        created: createdRecords.length,
+        updated: plan.toUpdate.length,
+        skipped: plan.skippedCount,
+      };
+    },
+    [deliveryZones, commitOpsInChunks]
+  );
+
+  const importCustomers = useCallback(
+    async (
+      rows: ParsedCustomerRow[],
+      mode: ImportMode
+    ): Promise<{ created: number; updated: number; skipped: number }> => {
+      const plan = planCustomerImport(rows, rawCustomers, mode);
+      const nowIso = new Date().toISOString();
+      const createdRecords: Customer[] = plan.toCreate.map((c) => ({
+        id: generateId('cust'),
+        name: c.name.trim().slice(0, 150),
+        phone: (c.phone || '').trim().slice(0, 40),
+        address: (c.address || '').trim().slice(0, 300),
+        type: c.type,
+        invoiceCount: 0,
+        debt: Math.max(0, Number(c.debt) || 0),
+        totalSpent: 0,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      }));
+      const updateMap = new Map(plan.toUpdate.map((u) => [u.id, u.patch]));
+
+      setRawCustomers((prev) => [
+        ...prev.map((item) => {
+          const patch = updateMap.get(item.id);
+          return patch ? { ...item, ...patch, updatedAt: nowIso } : item;
+        }),
+        ...createdRecords,
+      ]);
+
+      const ownerId = auth.currentUser?.uid;
+      if (ownerId) {
+        const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+        createdRecords.forEach((rec) => {
+          ops.push((b) =>
+            b.set(doc(db, 'users', ownerId, 'customers', rec.id), {
+              name: rec.name,
+              phone: rec.phone,
+              address: rec.address,
+              type: rec.type,
+              invoiceCount: 0,
+              debt: rec.debt,
+              totalSpent: 0,
+              ownerId,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            })
+          );
+        });
+        plan.toUpdate.forEach(({ id, patch }) => {
+          const payload: Record<string, unknown> = { updatedAt: serverTimestamp() };
+          if (patch.name !== undefined) payload.name = patch.name.slice(0, 150);
+          if (patch.phone !== undefined) payload.phone = patch.phone.slice(0, 40);
+          if (patch.address !== undefined) payload.address = patch.address.slice(0, 300);
+          if (patch.type !== undefined) payload.type = patch.type;
+          if (patch.debt !== undefined) payload.debt = Math.max(0, Number(patch.debt) || 0);
+          ops.push((b) => b.update(doc(db, 'users', ownerId, 'customers', id), payload));
+        });
+        await commitOpsInChunks(ops, 'customers');
+      }
+
+      setLastSavedAt(nowIso);
+      return {
+        created: createdRecords.length,
+        updated: plan.toUpdate.length,
+        skipped: plan.skippedCount,
+      };
+    },
+    [rawCustomers, commitOpsInChunks]
+  );
+
+  const importProducts = useCallback(
+    async (
+      rows: ParsedProductRow[],
+      mode: ImportMode
+    ): Promise<{ created: number; updated: number; skipped: number; newCategories: number }> => {
+      const plan = planProductImport(rows, products, categories, mode);
+      const nowIso = new Date().toISOString();
+
+      // Prepare categories map and auto-create any missing categories
+      const catKeyToId = new Map<string, string>();
+      categories.forEach((c) => catKeyToId.set(normalizeNameKey(c.name), c.id));
+      const newCategoryRecords: Category[] = [];
+      for (const catName of plan.newCategoryNames) {
+        const clean = catName.trim().slice(0, 100);
+        if (!clean) continue;
+        const key = normalizeNameKey(clean);
+        if (catKeyToId.has(key)) continue;
+        const newCat: Category = {
+          id: generateId('cat'),
+          name: clean,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        catKeyToId.set(key, newCat.id);
+        newCategoryRecords.push(newCat);
+      }
+
+      const fallbackCatId = categories[0]?.id || newCategoryRecords[0]?.id || 'cat-general';
+      const createdRecords: Product[] = plan.toCreate.map((item) => {
+        const { __categoryName, ...rest } = item;
+        const catId = catKeyToId.get(normalizeNameKey(__categoryName)) || fallbackCatId;
+        return {
+          ...rest,
+          id: generateId('prod'),
+          categoryId: catId,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+      });
+
+      const updateMap = new Map<string, Partial<Omit<Product, 'id'>>>();
+      plan.toUpdate.forEach(({ id, patch, __categoryName }) => {
+        const catId = catKeyToId.get(normalizeNameKey(__categoryName));
+        updateMap.set(id, {
+          ...patch,
+          ...(catId ? { categoryId: catId } : {}),
+        });
+      });
+
+      if (newCategoryRecords.length > 0) {
+        setCategories((prev) => [...prev, ...newCategoryRecords]);
+      }
+      setProducts((prev) => [
+        ...createdRecords,
+        ...prev.map((item) => {
+          const patch = updateMap.get(item.id);
+          return patch ? { ...item, ...patch, updatedAt: nowIso } : item;
+        }),
+      ]);
+
+      const ownerId = auth.currentUser?.uid;
+      if (ownerId) {
+        const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+        newCategoryRecords.forEach((cat) => {
+          ops.push((b) =>
+            b.set(doc(db, 'users', ownerId, 'categories', cat.id), {
+              name: cat.name,
+              ownerId,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            })
+          );
+        });
+        createdRecords.forEach((p) => {
+          ops.push((b) =>
+            b.set(doc(db, 'users', ownerId, 'products', p.id), {
+              name: p.name.slice(0, 150),
+              categoryId: p.categoryId,
+              unitType: p.unitType,
+              ...(p.defaultSize ? { defaultSize: p.defaultSize.slice(0, 60) } : {}),
+              ...(typeof p.widthCm === 'number' ? { widthCm: p.widthCm } : {}),
+              ...(typeof p.heightCm === 'number' ? { heightCm: p.heightCm } : {}),
+              retailPrice: Math.max(0, Number(p.retailPrice) || 0),
+              wholesalePrice: Math.max(0, Number(p.wholesalePrice) || 0),
+              ...(p.notes ? { notes: p.notes.slice(0, 300) } : {}),
+              ownerId,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            })
+          );
+        });
+        updateMap.forEach((patch, id) => {
+          const payload: Record<string, unknown> = { updatedAt: serverTimestamp() };
+          if (patch.name !== undefined) payload.name = patch.name.slice(0, 150);
+          if (patch.categoryId !== undefined) payload.categoryId = patch.categoryId;
+          if (patch.unitType !== undefined) payload.unitType = patch.unitType;
+          if (patch.defaultSize !== undefined) payload.defaultSize = patch.defaultSize.slice(0, 60);
+          if (typeof patch.widthCm === 'number') payload.widthCm = patch.widthCm;
+          if (typeof patch.heightCm === 'number') payload.heightCm = patch.heightCm;
+          if (patch.retailPrice !== undefined) payload.retailPrice = Math.max(0, Number(patch.retailPrice) || 0);
+          if (patch.wholesalePrice !== undefined) payload.wholesalePrice = Math.max(0, Number(patch.wholesalePrice) || 0);
+          if (patch.notes !== undefined) payload.notes = patch.notes.slice(0, 300);
+          ops.push((b) => b.update(doc(db, 'users', ownerId, 'products', id), payload));
+        });
+        await commitOpsInChunks(ops, 'products');
+      }
+
+      setLastSavedAt(nowIso);
+      return {
+        created: createdRecords.length,
+        updated: updateMap.size,
+        skipped: plan.skippedCount,
+        newCategories: newCategoryRecords.length,
+      };
+    },
+    [products, categories, commitOpsInChunks]
+  );
 
   // --- Employees ---
   const addEmployee = useCallback(async (e: Omit<Employee, 'id'>) => {
@@ -2089,16 +2575,25 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     addProduct,
     updateProduct,
     deleteProduct,
+    importProducts,
     addCustomer,
     updateCustomer,
     deleteCustomer,
     payCustomerDebt,
+    importCustomers,
     saveInvoice,
+    deleteInvoice,
+    collectInvoiceRemaining,
+    linkInvoiceToAccounts,
+    openInvoiceId,
+    openInvoiceInEditor,
+    clearOpenInvoice,
     addTransaction,
     deleteTransaction,
     addDeliveryZone,
     updateDeliveryZone,
     deleteDeliveryZone,
+    importDeliveryZones,
     addCourier,
     updateCourier,
     deleteCourier,

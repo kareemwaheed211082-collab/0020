@@ -14,6 +14,9 @@ import {
   computeCashflowSummary,
   formatPhoneForWhatsApp,
   verifyAttendancePassword,
+  sanitizeInvoiceItems,
+  getInvoiceLinkedPaidTotal,
+  findUnlinkedPaidInvoices,
 } from './calculations';
 import type { Courier, Customer, Employee, Invoice, Product, Transaction } from '../types';
 
@@ -315,3 +318,94 @@ test('invoice totals include delivery fee and courier stats aggregate monthly or
   assert.equal(stats.deliveryFeesTotal, 80);
   assert.equal(stats.ordersValueTotal, 580);
 });
+
+test('sanitizeInvoiceItems removes undefined keys so Firestore never rejects invoices', () => {
+  const cleaned = sanitizeInvoiceItems([
+    {
+      id: 'it-1',
+      name: '  تابلوه  ',
+      productId: undefined,
+      size: '',
+      widthCm: undefined,
+      heightCm: 70,
+      unitPrice: 100,
+      quantity: 2,
+      total: 0,
+    },
+  ]);
+  assert.equal(cleaned[0].name, 'تابلوه');
+  assert.equal(cleaned[0].total, 200);
+  assert.equal('productId' in cleaned[0], false);
+  assert.equal('size' in cleaned[0], false);
+  assert.equal('widthCm' in cleaned[0], false);
+  assert.equal(cleaned[0].heightCm, 70);
+});
+
+test('findUnlinkedPaidInvoices detects paid invoices missing from transactions and avoids double-counting', () => {
+  const invoices: Invoice[] = [
+    {
+      id: 'inv-a',
+      invoiceNumber: 'KP-1010',
+      customerId: 'c1',
+      customerName: 'عميل أ',
+      customerPhone: '',
+      customerAddress: '',
+      customerType: 'retail',
+      sellerName: 'كريم',
+      items: [],
+      subtotal: 500,
+      discount: 0,
+      total: 500,
+      paid: 500,
+      remaining: 0,
+      dateStr: '2026-12-19',
+    },
+    {
+      id: 'inv-b',
+      invoiceNumber: 'KP-1011',
+      customerId: 'c2',
+      customerName: 'عميل ب',
+      customerPhone: '',
+      customerAddress: '',
+      customerType: 'retail',
+      sellerName: 'كريم',
+      items: [],
+      subtotal: 300,
+      discount: 0,
+      total: 300,
+      paid: 200,
+      remaining: 100,
+      dateStr: '2026-12-19',
+    },
+    {
+      id: 'inv-c',
+      invoiceNumber: 'KP-1012',
+      customerId: 'c3',
+      customerName: 'عميل ج',
+      customerPhone: '',
+      customerAddress: '',
+      customerType: 'retail',
+      sellerName: 'كريم',
+      items: [],
+      subtotal: 400,
+      discount: 0,
+      total: 400,
+      paid: 400,
+      remaining: 0,
+      dateStr: '2026-12-19',
+    },
+  ];
+  const txs: Transaction[] = [
+    // Linked via referenceId
+    { id: 't1', type: 'income', category: 'مبيعات فاتورة', amount: 500, description: 'KP-1010', dateStr: '2026-12-19', referenceId: 'inv-a' },
+    // Linked via legacy description without referenceId
+    { id: 't2', type: 'income', category: 'مبيعات فاتورة', amount: 200, description: 'فاتورة رقم KP-1011 - عميل ب', dateStr: '2026-12-19' },
+  ];
+  assert.equal(getInvoiceLinkedPaidTotal(invoices[0], txs), 500);
+  assert.equal(getInvoiceLinkedPaidTotal(invoices[1], txs), 200);
+  const unlinked = findUnlinkedPaidInvoices(invoices, txs);
+  assert.equal(unlinked.length, 1);
+  assert.equal(unlinked[0].invoice.id, 'inv-c');
+  assert.equal(unlinked[0].missingAmount, 400);
+});
+

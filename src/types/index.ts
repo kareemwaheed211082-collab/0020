@@ -2,6 +2,7 @@ export type CustomerType = 'retail' | 'wholesale';
 export type ProductUnitType = 'cm' | 'paper' | 'piece' | 'meter';
 export type NavSection =
   | 'invoice'
+  | 'invoices'
   | 'delivery'
   | 'accounts'
   | 'products'

@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   FilePlus2,
   FileText,
@@ -45,6 +45,9 @@ export const InvoiceView: React.FC = () => {
     nextInvoiceNumber,
     saveInvoice,
     triggerAlert,
+    setActiveSection,
+    openInvoiceId,
+    clearOpenInvoice,
   } = useApp();
 
   const invoiceRef = useRef<HTMLDivElement>(null);
@@ -247,7 +250,11 @@ export const InvoiceView: React.FC = () => {
         dateStr,
         notes,
       });
-      setSavedNotice(`تم حفظ الفاتورة ${saved.invoiceNumber} في قاعدة البيانات وتحديث حساب العميل.`);
+      setSavedNotice(
+        saved.paid > 0
+          ? `تم حفظ الفاتورة ${saved.invoiceNumber} وإضافة ${formatCurrency(saved.paid)} تلقائياً إلى دخل حسابات المطبعة.`
+          : `تم حفظ الفاتورة الآجلة ${saved.invoiceNumber} في سجل الفواتير وحساب العميل.`
+      );
       setInvoiceNumber(`KP-${Number(saved.invoiceNumber.replace(/\D/g, '') || 1000) + 1}`);
     } finally {
       setSaving(false);
@@ -297,7 +304,7 @@ export const InvoiceView: React.FC = () => {
     window.print();
   }, []);
 
-  const loadPastInvoice = (invId: string) => {
+  const loadPastInvoice = useCallback((invId: string) => {
     const inv = invoices.find((x) => x.id === invId);
     if (!inv) return;
     setInvoiceNumber(inv.invoiceNumber);
@@ -318,7 +325,13 @@ export const InvoiceView: React.FC = () => {
     setPaidInput(String(inv.paid));
     setNotes(inv.notes || '');
     setShowHistory(false);
-  };
+  }, [invoices]);
+
+  useEffect(() => {
+    if (!openInvoiceId) return;
+    loadPastInvoice(openInvoiceId);
+    clearOpenInvoice();
+  }, [openInvoiceId, loadPastInvoice, clearOpenInvoice]);
 
   return (
     <div className="space-y-5">
@@ -335,7 +348,7 @@ export const InvoiceView: React.FC = () => {
 
         <button
           type="button"
-          onClick={() => setShowHistory((v) => !v)}
+          onClick={() => setActiveSection('invoices')}
           className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
         >
           <History className="h-4 w-4" />

@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
+  FileSpreadsheet,
   MapPin,
   Pencil,
   Phone,
@@ -14,6 +15,12 @@ import {
 import { useApp } from '../../context/AppContext';
 import type { Courier, DeliveryZone } from '../../types';
 import { computeCourierMonthlyStats, formatCurrency } from '../../utils/calculations';
+import {
+  parseZoneRows,
+  planZoneImport,
+  type ParsedZoneRow,
+} from '../../utils/excelParsers';
+import { ExcelImportExportModal } from '../modals/ExcelImportExportModal';
 
 type DeliveryTab = 'zones' | 'couriers';
 
@@ -27,6 +34,7 @@ export const DeliveryView: React.FC = () => {
     addDeliveryZone,
     updateDeliveryZone,
     deleteDeliveryZone,
+    importDeliveryZones,
     addCourier,
     updateCourier,
     deleteCourier,
@@ -35,6 +43,7 @@ export const DeliveryView: React.FC = () => {
   const [tab, setTab] = useState<DeliveryTab>('zones');
   const [selectedMonth, setSelectedMonth] = useState(monthKey);
   const [expandedCourierId, setExpandedCourierId] = useState<string | null>(null);
+  const [showExcelModal, setShowExcelModal] = useState(false);
 
   // Zone form
   const [showZoneForm, setShowZoneForm] = useState(false);
@@ -147,18 +156,28 @@ export const DeliveryView: React.FC = () => {
 
         <div className="flex flex-wrap items-center gap-2">
           {tab === 'zones' ? (
-            <button
-              type="button"
-              onClick={() => {
-                resetZoneForm();
-                setShowZoneForm(true);
-              }}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold text-white transition hover:opacity-90"
-              style={{ backgroundColor: theme.accentColor }}
-            >
-              <Plus className="h-4 w-4" />
-              <span>إضافة منطقة</span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => setShowExcelModal(true)}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-600 bg-emerald-50 px-3.5 py-2 text-xs font-bold text-emerald-800 transition hover:bg-emerald-100 dark:border-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 dark:hover:bg-emerald-950/70"
+              >
+                <FileSpreadsheet className="h-4 w-4" />
+                <span>استيراد وتصدير Excel</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  resetZoneForm();
+                  setShowZoneForm(true);
+                }}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold text-white transition hover:opacity-90"
+                style={{ backgroundColor: theme.accentColor }}
+              >
+                <Plus className="h-4 w-4" />
+                <span>إضافة منطقة</span>
+              </button>
+            </>
           ) : (
             <>
               <input
@@ -608,6 +627,48 @@ export const DeliveryView: React.FC = () => {
           )}
         </div>
       )}
+
+      <ExcelImportExportModal<ParsedZoneRow>
+        isOpen={showExcelModal}
+        onClose={() => setShowExcelModal(false)}
+        title="استيراد وتصدير المناطق والأماكن (Excel)"
+        subtitle="صدّر أسعار التوصيل الحالية أو استورد قائمة مناطق كاملة من ملف إكسيل."
+        accentColor={theme.accentColor}
+        existingCount={deliveryZones.length}
+        exportFilename="مناطق-التوصيل-مطبعة-كريم.xlsx"
+        exportSheetName="المناطق والأسعار"
+        exportColumns={[
+          { header: 'اسم المنطقة', width: 28 },
+          { header: 'سعر التوصيل', width: 16 },
+          { header: 'ملاحظات', width: 32 },
+        ]}
+        getExportRows={() =>
+          deliveryZones.map((z) => [z.name, z.price, z.notes || ''])
+        }
+        templateFilename="نموذج-مناطق-التوصيل.xlsx"
+        templateColumns={[
+          { header: 'اسم المنطقة', width: 28 },
+          { header: 'سعر التوصيل', width: 16 },
+          { header: 'ملاحظات', width: 32 },
+        ]}
+        templateSampleRows={[
+          ['مدينة نصر', 50, 'توصيل في نفس اليوم'],
+          ['التجمع الخامس', 80, 'خلال 24 ساعة'],
+        ]}
+        parseRows={parseZoneRows}
+        buildPreview={(parsed, mode) => {
+          const plan = planZoneImport(parsed, deliveryZones, mode);
+          return {
+            totalValid: parsed.length,
+            toCreateCount: plan.toCreate.length,
+            toUpdateCount: plan.toUpdate.length,
+            skippedCount: plan.skippedCount,
+            previewColumns: ['اسم المنطقة', 'سعر التوصيل', 'ملاحظات'],
+            previewRows: parsed.map((r) => [r.name, r.price, r.notes]),
+          };
+        }}
+        onConfirmImport={(parsed, mode) => importDeliveryZones(parsed, mode)}
+      />
     </div>
   );
 };

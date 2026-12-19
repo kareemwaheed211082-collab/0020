@@ -1,8 +1,14 @@
 import React, { useMemo, useState } from 'react';
-import { Banknote, Pencil, Search, Trash2, UserPlus, X } from 'lucide-react';
+import { Banknote, FileSpreadsheet, Pencil, Search, Trash2, UserPlus, X } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import type { Customer, CustomerType } from '../../types';
 import { formatCurrency } from '../../utils/calculations';
+import {
+  parseCustomerRows,
+  planCustomerImport,
+  type ParsedCustomerRow,
+} from '../../utils/excelParsers';
+import { ExcelImportExportModal } from '../modals/ExcelImportExportModal';
 
 export const CustomersView: React.FC = () => {
   const {
@@ -12,11 +18,13 @@ export const CustomersView: React.FC = () => {
     updateCustomer,
     deleteCustomer,
     payCustomerDebt,
+    importCustomers,
   } = useApp();
 
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState<'all' | CustomerType>('all');
   const [debtOnly, setDebtOnly] = useState(false);
+  const [showExcelModal, setShowExcelModal] = useState(false);
 
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -123,18 +131,29 @@ export const CustomersView: React.FC = () => {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            resetForm();
-            setShowForm(true);
-          }}
-          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold text-white transition hover:opacity-90"
-          style={{ backgroundColor: theme.accentColor }}
-        >
-          <UserPlus className="h-4 w-4" />
-          <span>إضافة عميل جديد</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowExcelModal(true)}
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-emerald-600 bg-emerald-50 px-3.5 py-2 text-xs font-bold text-emerald-800 transition hover:bg-emerald-100 dark:border-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 dark:hover:bg-emerald-950/70"
+          >
+            <FileSpreadsheet className="h-4 w-4" />
+            <span>استيراد وتصدير Excel</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              resetForm();
+              setShowForm(true);
+            }}
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold text-white transition hover:opacity-90"
+            style={{ backgroundColor: theme.accentColor }}
+          >
+            <UserPlus className="h-4 w-4" />
+            <span>إضافة عميل جديد</span>
+          </button>
+        </div>
       </div>
 
       {/* Add/Edit Customer Form */}
@@ -482,6 +501,70 @@ export const CustomersView: React.FC = () => {
           </div>
         </div>
       )}
+
+      <ExcelImportExportModal<ParsedCustomerRow>
+        isOpen={showExcelModal}
+        onClose={() => setShowExcelModal(false)}
+        title="استيراد وتصدير العملاء (Excel)"
+        subtitle="صدّر قاعدة بيانات العملاء كاملة أو استورد عملاء جدد (مع حفظ عدد الفواتير عند التحديث)."
+        accentColor={theme.accentColor}
+        existingCount={customers.length}
+        exportFilename="العملاء-مطبعة-كريم.xlsx"
+        exportSheetName="العملاء"
+        exportColumns={[
+          { header: 'الترتيب', width: 10 },
+          { header: 'اسم العميل', width: 26 },
+          { header: 'رقم الهاتف', width: 18 },
+          { header: 'العنوان', width: 28 },
+          { header: 'النوع', width: 12 },
+          { header: 'عدد الفواتير', width: 14 },
+          { header: 'المديونية', width: 14 },
+          { header: 'إجمالي التعاملات', width: 18 },
+        ]}
+        getExportRows={() =>
+          customers.map((c) => [
+            c.orderNumber,
+            c.name,
+            c.phone || '',
+            c.address || '',
+            c.type === 'wholesale' ? 'جملة' : 'قطاعي',
+            c.invoiceCount,
+            c.debt,
+            c.totalSpent,
+          ])
+        }
+        templateFilename="نموذج-العملاء.xlsx"
+        templateColumns={[
+          { header: 'اسم العميل', width: 26 },
+          { header: 'رقم الهاتف', width: 18 },
+          { header: 'العنوان', width: 28 },
+          { header: 'النوع', width: 14 },
+          { header: 'المديونية', width: 14 },
+        ]}
+        templateSampleRows={[
+          ['محمد إبراهيم', '01012345678', 'مدينة نصر', 'قطاعي', 0],
+          ['مطبعة النور للدعاية', '01198765432', 'وسط البلد', 'جملة', 350],
+        ]}
+        parseRows={parseCustomerRows}
+        buildPreview={(parsed, mode) => {
+          const plan = planCustomerImport(parsed, customers, mode);
+          return {
+            totalValid: parsed.length,
+            toCreateCount: plan.toCreate.length,
+            toUpdateCount: plan.toUpdate.length,
+            skippedCount: plan.skippedCount,
+            previewColumns: ['اسم العميل', 'رقم الهاتف', 'العنوان', 'النوع', 'المديونية'],
+            previewRows: parsed.map((r) => [
+              r.name,
+              r.phone,
+              r.address,
+              r.type === 'wholesale' ? 'جملة' : 'قطاعي',
+              r.debt,
+            ]),
+          };
+        }}
+        onConfirmImport={(parsed, mode) => importCustomers(parsed, mode)}
+      />
     </div>
   );
 };

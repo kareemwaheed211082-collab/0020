@@ -345,3 +345,60 @@ export async function verifyAttendancePassword(input: string): Promise<boolean> 
   const digest = await sha256Hex(trimmed);
   return digest === ATTENDANCE_PASSWORD_HASH;
 }
+
+export function sanitizeInvoiceItems(items: InvoiceItem[]): InvoiceItem[] {
+  return items.map((item) => {
+    const clean: InvoiceItem = {
+      id: item.id,
+      name: String(item.name || '').trim().slice(0, 200),
+      unitPrice: Math.max(0, Number(item.unitPrice) || 0),
+      quantity: Math.max(1, Number(item.quantity) || 1),
+      total: Math.round(Math.max(0, Number(item.unitPrice) || 0) * Math.max(1, Number(item.quantity) || 1) * 100) / 100,
+    };
+    if (item.productId) clean.productId = String(item.productId);
+    if (item.size) clean.size = String(item.size).slice(0, 80);
+    if (typeof item.widthCm === 'number' && Number.isFinite(item.widthCm)) {
+      clean.widthCm = item.widthCm;
+    }
+    if (typeof item.heightCm === 'number' && Number.isFinite(item.heightCm)) {
+      clean.heightCm = item.heightCm;
+    }
+    return clean;
+  });
+}
+
+export function getInvoiceLinkedPaidTotal(
+  invoice: Invoice,
+  transactions: Transaction[]
+): number {
+  const numToken = invoice.invoiceNumber?.trim();
+  const total = transactions
+    .filter((tx) => {
+      if (tx.type !== 'income') return false;
+      if (tx.referenceId && tx.referenceId === invoice.id) return true;
+      if (!tx.referenceId && numToken && tx.description?.includes(numToken)) {
+        return true;
+      }
+      return false;
+    })
+    .reduce((sum, tx) => sum + (Number(tx.amount) || 0), 0);
+  return Math.round(total * 100) / 100;
+}
+
+export function findUnlinkedPaidInvoices(
+  invoices: Invoice[],
+  transactions: Transaction[]
+): Array<{ invoice: Invoice; missingAmount: number }> {
+  const result: Array<{ invoice: Invoice; missingAmount: number }> = [];
+  for (const inv of invoices) {
+    const paid = Math.max(0, Number(inv.paid) || 0);
+    if (paid <= 0) continue;
+    const linked = getInvoiceLinkedPaidTotal(inv, transactions);
+    const missing = Math.round((paid - linked) * 100) / 100;
+    if (missing > 0.01) {
+      result.push({ invoice: inv, missingAmount: missing });
+    }
+  }
+  return result;
+}
+

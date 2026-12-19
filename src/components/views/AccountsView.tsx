@@ -17,10 +17,12 @@ type RangeFilter = 'today' | 'month' | 'all';
 export const AccountsView: React.FC = () => {
   const {
     transactions,
+    invoices,
     todayStr,
     monthKey,
     addTransaction,
     deleteTransaction,
+    setActiveSection,
     theme,
   } = useApp();
 
@@ -40,6 +42,23 @@ export const AccountsView: React.FC = () => {
     () => computeCashflowSummary(transactions, prefix),
     [transactions, prefix]
   );
+
+  const invoiceStats = useMemo(() => {
+    const filteredInvs = prefix
+      ? invoices.filter((inv) => inv.dateStr.startsWith(prefix))
+      : invoices;
+    let totalSales = 0;
+    let totalRemaining = 0;
+    for (const inv of filteredInvs) {
+      totalSales += Number(inv.total) || 0;
+      totalRemaining += Number(inv.remaining) || 0;
+    }
+    return {
+      count: filteredInvs.length,
+      totalSales: Math.round(totalSales * 100) / 100,
+      totalRemaining: Math.round(totalRemaining * 100) / 100,
+    };
+  }, [invoices, prefix]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -131,8 +150,24 @@ export const AccountsView: React.FC = () => {
             {formatCurrency(stats.income)}
           </div>
           <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-            المبيعات والتحصيلات وسداد المديونيات
+            إجمالي الفواتير ({invoiceStats.count}):{' '}
+            <strong className="kp-tabular">{formatCurrency(invoiceStats.totalSales)}</strong>
+            {invoiceStats.totalRemaining > 0 && (
+              <>
+                {' · '}آجل:{' '}
+                <strong className="kp-tabular text-amber-600 dark:text-amber-400">
+                  {formatCurrency(invoiceStats.totalRemaining)}
+                </strong>
+              </>
+            )}
           </p>
+          <button
+            type="button"
+            onClick={() => setActiveSection('invoices')}
+            className="mt-1.5 text-[11px] font-bold text-[#637EE7] hover:underline"
+          >
+            فتح سجل الفواتير ←
+          </button>
         </div>
 
         <div className="kp-app-surface rounded-2xl border border-slate-200 p-5 dark:border-slate-800">

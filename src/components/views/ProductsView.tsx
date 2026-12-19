@@ -1,8 +1,15 @@
 import React, { useMemo, useState } from 'react';
-import { FolderPlus, PackagePlus, Pencil, Search, Trash2, X } from 'lucide-react';
+import { FileSpreadsheet, FolderPlus, PackagePlus, Pencil, Search, Trash2, X } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import type { Product, ProductUnitType } from '../../types';
 import { formatCurrency } from '../../utils/calculations';
+import {
+  parseProductRows,
+  planProductImport,
+  UNIT_TYPE_ARABIC_LABEL,
+  type ParsedProductRow,
+} from '../../utils/excelParsers';
+import { ExcelImportExportModal } from '../modals/ExcelImportExportModal';
 
 const UNIT_LABELS: Record<ProductUnitType, string> = {
   cm: 'مقاس بالسم (طول × عرض)',
@@ -24,10 +31,12 @@ export const ProductsView: React.FC = () => {
     addProduct,
     updateProduct,
     deleteProduct,
+    importProducts,
   } = useApp();
 
   const [selectedCat, setSelectedCat] = useState<string>('all');
   const [search, setSearch] = useState('');
+  const [showExcelModal, setShowExcelModal] = useState(false);
 
   // Category Form State
   const [catName, setCatName] = useState('');
@@ -140,18 +149,29 @@ export const ProductsView: React.FC = () => {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            resetProdForm();
-            setShowProdForm(true);
-          }}
-          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold text-white transition hover:opacity-90"
-          style={{ backgroundColor: theme.accentColor }}
-        >
-          <PackagePlus className="h-4 w-4" />
-          <span>إضافة منتج جديد</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowExcelModal(true)}
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-emerald-600 bg-emerald-50 px-3.5 py-2 text-xs font-bold text-emerald-800 transition hover:bg-emerald-100 dark:border-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 dark:hover:bg-emerald-950/70"
+          >
+            <FileSpreadsheet className="h-4 w-4" />
+            <span>استيراد وتصدير Excel</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              resetProdForm();
+              setShowProdForm(true);
+            }}
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold text-white transition hover:opacity-90"
+            style={{ backgroundColor: theme.accentColor }}
+          >
+            <PackagePlus className="h-4 w-4" />
+            <span>إضافة منتج جديد</span>
+          </button>
+        </div>
       </div>
 
       {/* Categories Management */}
@@ -542,6 +562,80 @@ export const ProductsView: React.FC = () => {
           </div>
         )}
       </div>
+
+      <ExcelImportExportModal<ParsedProductRow>
+        isOpen={showExcelModal}
+        onClose={() => setShowExcelModal(false)}
+        title="استيراد وتصدير المنتجات (Excel)"
+        subtitle="صدّر قائمة المنتجات والأسعار أو استورد منتجات جديدة — تُنشأ الفئات غير الموجودة تلقائياً."
+        accentColor={theme.accentColor}
+        existingCount={products.length}
+        exportFilename="المنتجات-مطبعة-كريم.xlsx"
+        exportSheetName="المنتجات"
+        exportColumns={[
+          { header: 'اسم المنتج', width: 28 },
+          { header: 'الفئة', width: 18 },
+          { header: 'نوع المقاس', width: 15 },
+          { header: 'المقاس الافتراضي', width: 18 },
+          { header: 'العرض سم', width: 12 },
+          { header: 'الطول سم', width: 12 },
+          { header: 'سعر القطاعي', width: 14 },
+          { header: 'سعر الجملة', width: 14 },
+          { header: 'ملاحظات', width: 28 },
+        ]}
+        getExportRows={() =>
+          products.map((p) => [
+            p.name,
+            getCategoryName(p.categoryId),
+            UNIT_TYPE_ARABIC_LABEL[p.unitType],
+            p.defaultSize || '',
+            p.widthCm ?? '',
+            p.heightCm ?? '',
+            p.retailPrice,
+            p.wholesalePrice,
+            p.notes || '',
+          ])
+        }
+        templateFilename="نموذج-المنتجات.xlsx"
+        templateColumns={[
+          { header: 'اسم المنتج', width: 28 },
+          { header: 'الفئة', width: 18 },
+          { header: 'نوع المقاس', width: 15 },
+          { header: 'المقاس الافتراضي', width: 18 },
+          { header: 'العرض سم', width: 12 },
+          { header: 'الطول سم', width: 12 },
+          { header: 'سعر القطاعي', width: 14 },
+          { header: 'سعر الجملة', width: 14 },
+          { header: 'ملاحظات', width: 28 },
+        ]}
+        templateSampleRows={[
+          ['تابلوه خشب مودرن', 'تابلوهات', 'مقاس بالسم', '50×70 سم', 50, 70, 350, 280, 'طباعة عالية الدقة'],
+          ['طباعة كوشيه A3', 'مطبوعات ورقية', 'ورق', 'A3', '', '', 25, 18, 'ورق 200 جرام'],
+        ]}
+        parseRows={parseProductRows}
+        buildPreview={(parsed, mode) => {
+          const plan = planProductImport(parsed, products, categories, mode);
+          return {
+            totalValid: parsed.length,
+            toCreateCount: plan.toCreate.length,
+            toUpdateCount: plan.toUpdate.length,
+            skippedCount: plan.skippedCount,
+            newCategoryNames: plan.newCategoryNames,
+            previewColumns: ['اسم المنتج', 'الفئة', 'نوع المقاس', 'المقاس', 'قطاعي', 'جملة'],
+            previewRows: parsed.map((r) => [
+              r.name,
+              r.categoryName,
+              UNIT_TYPE_ARABIC_LABEL[r.unitType],
+              r.unitType === 'cm' && r.widthCm && r.heightCm
+                ? `${r.widthCm}×${r.heightCm} سم`
+                : r.defaultSize || '—',
+              r.retailPrice,
+              r.wholesalePrice,
+            ]),
+          };
+        }}
+        onConfirmImport={(parsed, mode) => importProducts(parsed, mode)}
+      />
     </div>
   );
 };

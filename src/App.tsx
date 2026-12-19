@@ -10,6 +10,7 @@ import { AppearanceView } from './components/views/AppearanceView';
 import { CustomersView } from './components/views/CustomersView';
 import { DeliveryView } from './components/views/DeliveryView';
 import { EmployeesView } from './components/views/EmployeesView';
+import { InvoicesLogView } from './components/views/InvoicesLogView';
 import { InvoiceView } from './components/views/InvoiceView';
 import { ProductsView } from './components/views/ProductsView';
 import { AppProvider, useApp } from './context/AppContext';
@@ -41,6 +42,7 @@ function AppShell() {
 
         <main className="mx-auto w-full max-w-[1440px] flex-1 px-3 py-4 sm:px-6 sm:py-6">
           {activeSection === 'invoice' && <InvoiceView />}
+          {activeSection === 'invoices' && <InvoicesLogView />}
           {activeSection === 'delivery' && <DeliveryView />}
           {activeSection === 'accounts' && <AccountsView />}
           {activeSection === 'products' && <ProductsView />}

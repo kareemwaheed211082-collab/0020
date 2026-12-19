@@ -6,6 +6,7 @@ import {
   LogOut,
   Package,
   Palette,
+  ReceiptText,
   RefreshCw,
   TrendingDown,
   TrendingUp,
@@ -26,6 +27,7 @@ interface SidebarProps {
 
 const NAV_ITEMS: Array<{ id: NavSection; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'invoice', label: 'الفاتورة', icon: FileText },
+  { id: 'invoices', label: 'سجل الفواتير', icon: ReceiptText },
   { id: 'delivery', label: 'التوصيل والمناطق', icon: Truck },
   { id: 'accounts', label: 'حسابات المطبعة', icon: Wallet },
   { id: 'products', label: 'المنتجات', icon: Package },
