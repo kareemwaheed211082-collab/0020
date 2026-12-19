@@ -24,6 +24,11 @@ export interface InvoicePrintableProps {
   paid: number;
   remaining: number;
   notes: string;
+  hasDelivery?: boolean;
+  deliveryZoneName?: string;
+  deliveryFee?: number;
+  courierName?: string;
+  courierPhone?: string;
   containerRef?: React.Ref<HTMLDivElement>;
 }
 
@@ -44,6 +49,11 @@ export const InvoicePrintable: React.FC<InvoicePrintableProps> = ({
   paid,
   remaining,
   notes,
+  hasDelivery,
+  deliveryZoneName,
+  deliveryFee = 0,
+  courierName,
+  courierPhone,
   containerRef,
 }) => {
   const logoAlignClass =
@@ -156,6 +166,29 @@ export const InvoicePrintable: React.FC<InvoicePrintableProps> = ({
                 <div className="mt-0.5 font-bold">{sellerName || 'الإدارة'}</div>
               </div>
             )}
+
+            {hasDelivery && (
+              <div
+                className="col-span-2 flex flex-wrap items-center justify-between gap-2 border-t pt-2.5 text-xs sm:col-span-4"
+                style={{ borderColor: config.tableBorderColor }}
+              >
+                <div>
+                  <span className="opacity-65 font-semibold">منطقة التوصيل: </span>
+                  <span className="font-bold">{deliveryZoneName || 'توصيل خاص'}</span>
+                </div>
+                {courierName && (
+                  <div>
+                    <span className="opacity-65 font-semibold">المندوب: </span>
+                    <span className="font-bold">{courierName}</span>
+                    {courierPhone && (
+                      <span className="kp-tabular mr-1.5 opacity-80" dir="ltr">
+                        ({courierPhone})
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         );
 
@@ -241,6 +274,16 @@ export const InvoicePrintable: React.FC<InvoicePrintableProps> = ({
                   <span>الخصم</span>
                   <span className="kp-tabular font-semibold whitespace-nowrap">
                     <span dir="ltr">-{discount.toLocaleString('en-US')}</span> ج.م
+                  </span>
+                </div>
+              )}
+              {hasDelivery && deliveryFee > 0 && (
+                <div className="flex items-center justify-between text-xs">
+                  <span className="opacity-80">
+                    رسوم التوصيل{deliveryZoneName ? ` (${deliveryZoneName})` : ''}
+                  </span>
+                  <span className="kp-tabular font-bold whitespace-nowrap">
+                    {formatCurrency(deliveryFee)}
                   </span>
                 </div>
               )}

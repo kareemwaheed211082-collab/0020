@@ -91,7 +91,7 @@ service cloud.firestore {
 
     function isValidInvoice(data) {
       return data.keys().hasAll(['invoiceNumber', 'customerId', 'customerName', 'customerType', 'items', 'subtotal', 'discount', 'total', 'paid', 'remaining', 'dateStr', 'ownerId', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['invoiceNumber', 'customerId', 'customerName', 'customerPhone', 'customerAddress', 'customerType', 'sellerName', 'items', 'subtotal', 'discount', 'total', 'paid', 'remaining', 'dateStr', 'notes', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['invoiceNumber', 'customerId', 'customerName', 'customerPhone', 'customerAddress', 'customerType', 'sellerName', 'items', 'subtotal', 'discount', 'hasDelivery', 'deliveryZoneId', 'deliveryZoneName', 'deliveryFee', 'courierId', 'courierName', 'courierPhone', 'total', 'paid', 'remaining', 'dateStr', 'notes', 'ownerId', 'createdAt', 'updatedAt'])
         && data.invoiceNumber is string && data.invoiceNumber.size() >= 1 && data.invoiceNumber.size() <= 60
         && isValidId(data.customerId)
         && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 150
@@ -102,11 +102,40 @@ service cloud.firestore {
         && data.items is list && data.items.size() >= 1 && data.items.size() <= 50 && data.items[0] is map
         && data.subtotal is number && data.subtotal >= 0 && data.subtotal <= 1000000000
         && data.discount is number && data.discount >= 0 && data.discount <= 1000000000
+        && (!('hasDelivery' in data) || data.hasDelivery is bool)
+        && (!('deliveryZoneId' in data) || (data.deliveryZoneId is string && data.deliveryZoneId.size() <= 128))
+        && (!('deliveryZoneName' in data) || (data.deliveryZoneName is string && data.deliveryZoneName.size() <= 120))
+        && (!('deliveryFee' in data) || (data.deliveryFee is number && data.deliveryFee >= 0 && data.deliveryFee <= 1000000))
+        && (!('courierId' in data) || (data.courierId is string && data.courierId.size() <= 128))
+        && (!('courierName' in data) || (data.courierName is string && data.courierName.size() <= 120))
+        && (!('courierPhone' in data) || (data.courierPhone is string && data.courierPhone.size() <= 40))
         && data.total is number && data.total >= 0 && data.total <= 1000000000
         && data.paid is number && data.paid >= 0 && data.paid <= 1000000000
         && data.remaining is number && data.remaining >= 0 && data.remaining <= 1000000000
         && isValidDateStr(data.dateStr)
         && (!('notes' in data) || (data.notes is string && data.notes.size() <= 500))
+        && data.ownerId is string && data.ownerId == request.auth.uid
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDeliveryZone(data) {
+      return data.keys().hasAll(['name', 'price', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'price', 'notes', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.price is number && data.price >= 0 && data.price <= 1000000
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300))
+        && data.ownerId is string && data.ownerId == request.auth.uid
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCourier(data) {
+      return data.keys().hasAll(['name', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'phone', 'notes', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300))
         && data.ownerId is string && data.ownerId == request.auth.uid
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -172,22 +201,25 @@ service cloud.firestore {
 
     function isValidAlert(data) {
       return data.keys().hasAll(['title', 'message', 'alertType', 'dateStr', 'ownerId', 'createdAt'])
-        && data.keys().hasOnly(['title', 'message', 'alertType', 'dateStr', 'ownerId', 'createdAt'])
+        && data.keys().hasOnly(['title', 'message', 'alertType', 'dateStr', 'seen', 'seenAt', 'ownerId', 'createdAt'])
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 150
         && data.message is string && data.message.size() >= 1 && data.message.size() <= 400
         && data.alertType in ['attendance', 'advance', 'expense', 'income']
         && isValidDateStr(data.dateStr)
+        && (!('seen' in data) || data.seen is bool)
+        && (!('seenAt' in data) || (data.seenAt is string && data.seenAt.size() <= 40))
         && data.ownerId is string && data.ownerId == request.auth.uid
         && data.createdAt is timestamp;
     }
 
     function isValidSettings(data) {
       return data.keys().hasAll(['darkMode', 'sidebarPosition', 'textAlign', 'fontSize', 'accentColor', 'ownerId', 'updatedAt'])
-        && data.keys().hasOnly(['darkMode', 'sidebarPosition', 'textAlign', 'fontSize', 'accentColor', 'bgColor', 'surfaceColor', 'textColor', 'iconColor', 'sidebarColor', 'soundAlerts', 'browserAlerts', 'invoiceConfig', 'ownerId', 'updatedAt'])
+        && data.keys().hasOnly(['darkMode', 'sidebarPosition', 'textAlign', 'fontSize', 'iconSize', 'accentColor', 'bgColor', 'surfaceColor', 'textColor', 'iconColor', 'sidebarColor', 'soundAlerts', 'browserAlerts', 'invoiceConfig', 'ownerId', 'updatedAt'])
         && data.darkMode is bool
         && data.sidebarPosition in ['right', 'left']
         && data.textAlign in ['right', 'center', 'left']
         && data.fontSize is number && data.fontSize >= 12 && data.fontSize <= 22
+        && (!('iconSize' in data) || (data.iconSize is number && data.iconSize >= 12 && data.iconSize <= 32))
         && data.accentColor is string && data.accentColor.size() <= 20
         && (!('bgColor' in data) || (data.bgColor is string && data.bgColor.size() <= 20))
         && (!('surfaceColor' in data) || (data.surfaceColor is string && data.surfaceColor.size() <= 20))
@@ -257,8 +289,36 @@ service cloud.firestore {
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['customerName', 'customerPhone', 'customerAddress', 'customerType', 'sellerName', 'items', 'subtotal', 'discount', 'total', 'paid', 'remaining', 'notes', 'updatedAt']);
+          && incoming().diff(existing()).affectedKeys().hasOnly(['customerName', 'customerPhone', 'customerAddress', 'customerType', 'sellerName', 'items', 'subtotal', 'discount', 'hasDelivery', 'deliveryZoneId', 'deliveryZoneName', 'deliveryFee', 'courierId', 'courierName', 'courierPhone', 'total', 'paid', 'remaining', 'notes', 'updatedAt']);
         allow delete: if isValidId(ownerId) && isValidId(invoiceId) && isOwner(ownerId);
+      }
+
+      match /deliveryZones/{zoneId} {
+        allow get: if isValidId(ownerId) && isValidId(zoneId) && isOwner(ownerId);
+        allow list: if isOwner(ownerId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(ownerId) && isValidId(zoneId) && isOwner(ownerId)
+          && isValidDeliveryZone(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isValidId(ownerId) && isValidId(zoneId) && isOwner(ownerId)
+          && isValidDeliveryZone(incoming())
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'price', 'notes', 'updatedAt']);
+        allow delete: if isValidId(ownerId) && isValidId(zoneId) && isOwner(ownerId);
+      }
+
+      match /couriers/{courierId} {
+        allow get: if isValidId(ownerId) && isValidId(courierId) && isOwner(ownerId);
+        allow list: if isOwner(ownerId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(ownerId) && isValidId(courierId) && isOwner(ownerId)
+          && isValidCourier(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isValidId(ownerId) && isValidId(courierId) && isOwner(ownerId)
+          && isValidCourier(incoming())
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'notes', 'updatedAt']);
+        allow delete: if isValidId(ownerId) && isValidId(courierId) && isOwner(ownerId);
       }
 
       match /transactions/{transactionId} {
@@ -312,7 +372,11 @@ service cloud.firestore {
         allow list: if isOwner(ownerId) && existing().ownerId == request.auth.uid;
         allow create: if isValidId(ownerId) && isValidId(alertId) && isOwner(ownerId)
           && isValidAlert(incoming()) && incoming().createdAt == request.time;
-        allow update: if false;
+        allow update: if isValidId(ownerId) && isValidId(alertId) && isOwner(ownerId)
+          && isValidAlert(incoming())
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['seen', 'seenAt']);
         allow delete: if isValidId(ownerId) && isValidId(alertId) && isOwner(ownerId);
       }
 
@@ -325,7 +389,7 @@ service cloud.firestore {
           && isValidSettings(incoming())
           && incoming().ownerId == existing().ownerId
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['darkMode', 'sidebarPosition', 'textAlign', 'fontSize', 'accentColor', 'bgColor', 'surfaceColor', 'textColor', 'iconColor', 'sidebarColor', 'soundAlerts', 'browserAlerts', 'invoiceConfig', 'updatedAt']);
+          && incoming().diff(existing()).affectedKeys().hasOnly(['darkMode', 'sidebarPosition', 'textAlign', 'fontSize', 'iconSize', 'accentColor', 'bgColor', 'surfaceColor', 'textColor', 'iconColor', 'sidebarColor', 'soundAlerts', 'browserAlerts', 'invoiceConfig', 'updatedAt']);
         allow delete: if isValidId(ownerId) && isValidId(settingId) && isOwner(ownerId);
       }
     }

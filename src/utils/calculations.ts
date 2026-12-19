@@ -1,8 +1,10 @@
 import type {
   AttendanceRecord,
+  Courier,
   Customer,
   CustomerType,
   Employee,
+  Invoice,
   InvoiceItem,
   NumberedCustomer,
   Product,
@@ -22,6 +24,16 @@ export function getLocalDateStr(date: Date = new Date()): string {
   const m = String(date.getMonth() + 1).padStart(2, '0');
   const d = String(date.getDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
+}
+
+export function isFriday(dateStr: string): boolean {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr.trim());
+  if (!match) return false;
+  const y = Number(match[1]);
+  const m = Number(match[2]);
+  const d = Number(match[3]);
+  const dt = new Date(y, m - 1, d);
+  return dt.getDay() === 5;
 }
 
 export function getMonthKey(date: Date = new Date()): string {
@@ -81,6 +93,7 @@ export interface EmployeePayrollSummary {
   hourlyRate: number;
   penaltyHalfDays: number;
   penaltyAmount: number;
+  absentAmount: number;
   advancesTotal: number;
   netSalary: number;
   presentDays: number;
@@ -99,8 +112,12 @@ export function calculateEmployeePayroll(
     employee.workHoursPerDay
   );
 
+  // Exclude Fridays completely (official weekly holiday)
   const monthAttendance = attendance.filter(
-    (a) => a.employeeId === employee.id && a.dateStr.startsWith(monthKey)
+    (a) =>
+      a.employeeId === employee.id &&
+      a.dateStr.startsWith(monthKey) &&
+      !isFriday(a.dateStr)
   );
 
   let penaltyHalfDays = 0;
@@ -117,12 +134,13 @@ export function calculateEmployeePayroll(
     } else {
       presentDays += 1;
     }
-    if (rec.halfDayPenalty) {
+    if (rec.halfDayPenalty && rec.status !== 'absent') {
       penaltyHalfDays += 1;
     }
   }
 
   const penaltyAmount = Math.round(penaltyHalfDays * (dailyRate / 2) * 100) / 100;
+  const absentAmount = Math.round(absentDays * dailyRate * 100) / 100;
 
   const advancesTotal = Math.round(
     advances
@@ -132,7 +150,7 @@ export function calculateEmployeePayroll(
 
   const netSalary = Math.max(
     0,
-    Math.round((employee.monthlySalary - penaltyAmount - advancesTotal) * 100) / 100
+    Math.round((employee.monthlySalary - penaltyAmount - absentAmount - advancesTotal) * 100) / 100
   );
 
   return {
@@ -140,6 +158,7 @@ export function calculateEmployeePayroll(
     hourlyRate,
     penaltyHalfDays,
     penaltyAmount,
+    absentAmount,
     advancesTotal,
     netSalary,
     presentDays,
@@ -210,8 +229,9 @@ export function computeProductUnitPrice(
 export function calculateInvoiceTotals(
   items: InvoiceItem[],
   discount: number,
-  paid: number
-): { subtotal: number; discount: number; total: number; remaining: number } {
+  paid: number,
+  deliveryFee = 0
+): { subtotal: number; discount: number; deliveryFee: number; total: number; remaining: number } {
   const subtotal =
     Math.round(
       items.reduce(
@@ -220,10 +240,41 @@ export function calculateInvoiceTotals(
       ) * 100
     ) / 100;
   const safeDiscount = Math.max(0, Math.min(subtotal, Number(discount) || 0));
-  const total = Math.round((subtotal - safeDiscount) * 100) / 100;
+  const safeDelivery = Math.max(0, Number(deliveryFee) || 0);
+  const total = Math.round((subtotal - safeDiscount + safeDelivery) * 100) / 100;
   const safePaid = Math.max(0, Number(paid) || 0);
   const remaining = Math.max(0, Math.round((total - safePaid) * 100) / 100);
-  return { subtotal, discount: safeDiscount, total, remaining };
+  return { subtotal, discount: safeDiscount, deliveryFee: safeDelivery, total, remaining };
+}
+
+export interface CourierMonthlyStats {
+  ordersCount: number;
+  deliveryFeesTotal: number;
+  ordersValueTotal: number;
+  orders: Invoice[];
+}
+
+export function computeCourierMonthlyStats(
+  courier: Courier,
+  invoices: Invoice[],
+  monthKey: string
+): CourierMonthlyStats {
+  const orders = invoices.filter(
+    (inv) =>
+      inv.hasDelivery &&
+      inv.courierId === courier.id &&
+      inv.dateStr.startsWith(monthKey)
+  );
+  const deliveryFeesTotal =
+    Math.round(orders.reduce((sum, inv) => sum + (Number(inv.deliveryFee) || 0), 0) * 100) / 100;
+  const ordersValueTotal =
+    Math.round(orders.reduce((sum, inv) => sum + (Number(inv.total) || 0), 0) * 100) / 100;
+  return {
+    ordersCount: orders.length,
+    deliveryFeesTotal,
+    ordersValueTotal,
+    orders,
+  };
 }
 
 export interface CashflowSummary {

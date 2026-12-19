@@ -65,6 +65,13 @@
         "items": { "type": "array" },
         "subtotal": { "type": "number" },
         "discount": { "type": "number" },
+        "hasDelivery": { "type": "boolean" },
+        "deliveryZoneId": { "type": "string", "maxLength": 128 },
+        "deliveryZoneName": { "type": "string", "maxLength": 120 },
+        "deliveryFee": { "type": "number" },
+        "courierId": { "type": "string", "maxLength": 128 },
+        "courierName": { "type": "string", "maxLength": 120 },
+        "courierPhone": { "type": "string", "maxLength": 40 },
         "total": { "type": "number" },
         "paid": { "type": "number" },
         "remaining": { "type": "number" },
@@ -75,6 +82,34 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["invoiceNumber", "customerId", "customerName", "customerType", "items", "subtotal", "discount", "total", "paid", "remaining", "dateStr", "ownerId", "createdAt", "updatedAt"]
+    },
+    "DeliveryZone": {
+      "title": "DeliveryZone",
+      "description": "منطقة توصيل وسعر التوصيل الخاص بها",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "price": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 300 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "price", "ownerId", "createdAt", "updatedAt"]
+    },
+    "Courier": {
+      "title": "Courier",
+      "description": "مندوب توصيل الطلبات",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "notes": { "type": "string", "maxLength": 300 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "ownerId", "createdAt", "updatedAt"]
     },
     "Transaction": {
       "title": "Transaction",
@@ -155,6 +190,8 @@
         "message": { "type": "string", "minLength": 1, "maxLength": 400 },
         "alertType": { "type": "string", "enum": ["attendance", "advance", "expense", "income"] },
         "dateStr": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "maxLength": 10 },
+        "seen": { "type": "boolean" },
+        "seenAt": { "type": "string", "maxLength": 40 },
         "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" }
       },
@@ -169,6 +206,7 @@
         "sidebarPosition": { "type": "string", "enum": ["right", "left"] },
         "textAlign": { "type": "string", "enum": ["right", "center", "left"] },
         "fontSize": { "type": "number" },
+        "iconSize": { "type": "number" },
         "accentColor": { "type": "string", "maxLength": 20 },
         "bgColor": { "type": "string", "maxLength": 20 },
         "surfaceColor": { "type": "string", "maxLength": 20 },
@@ -200,6 +238,14 @@
     "/users/{ownerId}/invoices/{invoiceId}": {
       "schema": { "$ref": "Invoice" },
       "description": "الفواتير المحفوظة"
+    },
+    "/users/{ownerId}/deliveryZones/{zoneId}": {
+      "schema": { "$ref": "DeliveryZone" },
+      "description": "مناطق التوصيل وأسعارها"
+    },
+    "/users/{ownerId}/couriers/{courierId}": {
+      "schema": { "$ref": "Courier" },
+      "description": "بيانات المناديب وتوصيلاتهم"
     },
     "/users/{ownerId}/transactions/{transactionId}": {
       "schema": { "$ref": "Transaction" },

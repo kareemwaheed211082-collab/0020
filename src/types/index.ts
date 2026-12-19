@@ -2,6 +2,7 @@ export type CustomerType = 'retail' | 'wholesale';
 export type ProductUnitType = 'cm' | 'paper' | 'piece' | 'meter';
 export type NavSection =
   | 'invoice'
+  | 'delivery'
   | 'accounts'
   | 'products'
   | 'customers'
@@ -74,10 +75,37 @@ export interface Invoice {
   items: InvoiceItem[];
   subtotal: number;
   discount: number;
+  hasDelivery?: boolean;
+  deliveryZoneId?: string;
+  deliveryZoneName?: string;
+  deliveryFee?: number;
+  courierId?: string;
+  courierName?: string;
+  courierPhone?: string;
   total: number;
   paid: number;
   remaining: number;
   dateStr: string;
+  notes?: string;
+  ownerId?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface DeliveryZone {
+  id: string;
+  name: string;
+  price: number;
+  notes?: string;
+  ownerId?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface Courier {
+  id: string;
+  name: string;
+  phone: string;
   notes?: string;
   ownerId?: string;
   createdAt?: string;
@@ -146,6 +174,8 @@ export interface AlertEvent {
   message: string;
   alertType: AlertType;
   dateStr: string;
+  seen?: boolean;
+  seenAt?: string;
   ownerId?: string;
   createdAt?: string;
 }
@@ -183,6 +213,7 @@ export interface ThemeSettings {
   sidebarPosition: 'right' | 'left';
   textAlign: 'right' | 'center' | 'left';
   fontSize: number;
+  iconSize: number;
   accentColor: string;
   bgColor: string;
   surfaceColor: string;

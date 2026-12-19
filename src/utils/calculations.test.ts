@@ -4,16 +4,18 @@ import {
   calculateEmployeeRates,
   calculateLateMinutes,
   isHalfDayPenalty,
+  isFriday,
   calculateEmployeePayroll,
   getNextPaydayInfo,
   sortAndNumberCustomers,
   computeProductUnitPrice,
   calculateInvoiceTotals,
+  computeCourierMonthlyStats,
   computeCashflowSummary,
   formatPhoneForWhatsApp,
   verifyAttendancePassword,
 } from './calculations';
-import type { Customer, Employee, Product, Transaction } from '../types';
+import type { Courier, Customer, Employee, Invoice, Product, Transaction } from '../types';
 
 test('employee daily and hourly rate auto-calculation', () => {
   const rates = calculateEmployeeRates(6000, 10);
@@ -176,4 +178,140 @@ test('attendance password verification checks SHA-256 hash accurately', async ()
   assert.equal(await verifyAttendancePassword('wrong-pass'), false);
   assert.equal(await verifyAttendancePassword(''), false);
   assert.equal(await verifyAttendancePassword('224266225855'), true);
+});
+
+test('Friday is treated as an official holiday and ignored in payroll deductions', () => {
+  // 2026-12-18 is Friday, 2026-12-19 is Saturday
+  assert.equal(isFriday('2026-12-18'), true);
+  assert.equal(isFriday('2026-12-19'), false);
+
+  const emp: Employee = {
+    id: 'e2',
+    name: 'سامي علي',
+    role: 'فني',
+    phone: '',
+    monthlySalary: 6000,
+    shiftStart: '09:00',
+    shiftEnd: '18:00',
+    workHoursPerDay: 9,
+  };
+  const summary = calculateEmployeePayroll(
+    emp,
+    [
+      {
+        id: 'fri',
+        employeeId: 'e2',
+        employeeName: 'سامي علي',
+        dateStr: '2026-12-18', // Friday — must be ignored!
+        checkIn: '',
+        checkOut: '',
+        lateMinutes: 0,
+        halfDayPenalty: false,
+        status: 'absent',
+      },
+      {
+        id: 'sat',
+        employeeId: 'e2',
+        employeeName: 'سامي علي',
+        dateStr: '2026-12-19', // Saturday — 1 absent day => -200
+        checkIn: '',
+        checkOut: '',
+        lateMinutes: 0,
+        halfDayPenalty: false,
+        status: 'absent',
+      },
+    ],
+    [],
+    '2026-12'
+  );
+  assert.equal(summary.absentDays, 1);
+  assert.equal(summary.absentAmount, 200);
+  assert.equal(summary.netSalary, 5800);
+});
+
+test('invoice totals include delivery fee and courier stats aggregate monthly orders', () => {
+  const totals = calculateInvoiceTotals(
+    [{ id: 'i1', name: 'بنر', unitPrice: 100, quantity: 3, total: 300 }],
+    20,
+    200,
+    50
+  );
+  assert.equal(totals.subtotal, 300);
+  assert.equal(totals.deliveryFee, 50);
+  assert.equal(totals.total, 330);
+  assert.equal(totals.remaining, 130);
+
+  const courier: Courier = { id: 'c1', name: 'سعيد', phone: '0101' };
+  const invoices: Invoice[] = [
+    {
+      id: 'inv1',
+      invoiceNumber: 'KP-1',
+      customerId: 'u1',
+      customerName: 'عميل 1',
+      customerPhone: '',
+      customerAddress: '',
+      customerType: 'retail',
+      sellerName: 'كريم',
+      items: [],
+      subtotal: 300,
+      discount: 0,
+      hasDelivery: true,
+      deliveryZoneName: 'وسط البلد',
+      deliveryFee: 30,
+      courierId: 'c1',
+      courierName: 'سعيد',
+      total: 330,
+      paid: 330,
+      remaining: 0,
+      dateStr: '2026-12-10',
+    },
+    {
+      id: 'inv2',
+      invoiceNumber: 'KP-2',
+      customerId: 'u2',
+      customerName: 'عميل 2',
+      customerPhone: '',
+      customerAddress: '',
+      customerType: 'retail',
+      sellerName: 'كريم',
+      items: [],
+      subtotal: 200,
+      discount: 0,
+      hasDelivery: true,
+      deliveryZoneName: 'مدينة نصر',
+      deliveryFee: 50,
+      courierId: 'c1',
+      courierName: 'سعيد',
+      total: 250,
+      paid: 250,
+      remaining: 0,
+      dateStr: '2026-12-15',
+    },
+    {
+      id: 'inv3', // different month
+      invoiceNumber: 'KP-3',
+      customerId: 'u3',
+      customerName: 'عميل 3',
+      customerPhone: '',
+      customerAddress: '',
+      customerType: 'retail',
+      sellerName: 'كريم',
+      items: [],
+      subtotal: 100,
+      discount: 0,
+      hasDelivery: true,
+      deliveryZoneName: 'وسط البلد',
+      deliveryFee: 30,
+      courierId: 'c1',
+      courierName: 'سعيد',
+      total: 130,
+      paid: 130,
+      remaining: 0,
+      dateStr: '2026-11-28',
+    },
+  ];
+  const stats = computeCourierMonthlyStats(courier, invoices, '2026-12');
+  assert.equal(stats.ordersCount, 2);
+  assert.equal(stats.deliveryFeesTotal, 80);
+  assert.equal(stats.ordersValueTotal, 580);
 });

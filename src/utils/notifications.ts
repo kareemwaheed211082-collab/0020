@@ -65,6 +65,13 @@ export function triggerVibration(): void {
   }
 }
 
+export function getNotificationPermissionStatus(): NotificationPermission | 'unsupported' {
+  if (typeof window === 'undefined' || !('Notification' in window)) {
+    return 'unsupported';
+  }
+  return Notification.permission;
+}
+
 export async function requestNotificationPermission(): Promise<NotificationPermission | 'unsupported'> {
   if (typeof window === 'undefined' || !('Notification' in window)) {
     return 'unsupported';
@@ -76,20 +83,40 @@ export async function requestNotificationPermission(): Promise<NotificationPermi
   }
 }
 
-export async function sendBrowserNotification(title: string, body: string): Promise<void> {
-  if (typeof window === 'undefined' || !('Notification' in window)) return;
-  if (Notification.permission !== 'granted') return;
+interface ExtendedNotificationOptions extends NotificationOptions {
+  vibrate?: number[];
+  renotify?: boolean;
+  actions?: Array<{ action: string; title: string }>;
+}
 
-  const options: NotificationOptions & { vibrate?: number[]; renotify?: boolean } = {
+export async function sendBrowserNotification(
+  title: string,
+  body: string,
+  meta?: { alertId?: string; alertType?: AlertType }
+): Promise<boolean> {
+  if (typeof window === 'undefined' || !('Notification' in window)) return false;
+  if (Notification.permission !== 'granted') return false;
+
+  const alertId = meta?.alertId || '';
+  const options: ExtendedNotificationOptions = {
     body,
     icon: '/pwa-192x192.png',
     badge: '/pwa-192x192.png',
     dir: 'rtl',
     lang: 'ar',
-    tag: `kareem-print-${Date.now()}`,
+    tag: alertId ? `kp-${alertId}` : `kareem-print-${Date.now()}`,
     renotify: true,
     requireInteraction: true,
-    vibrate: [200, 100, 200],
+    vibrate: [250, 120, 250, 120, 350],
+    data: {
+      alertId,
+      alertType: meta?.alertType || 'income',
+      url: '/',
+    },
+    actions: [
+      { action: 'mark_seen', title: '✓ تمت المشاهدة' },
+      { action: 'open_app', title: 'فتح التطبيق' },
+    ],
   };
 
   try {
@@ -97,11 +124,46 @@ export async function sendBrowserNotification(title: string, body: string): Prom
       const reg = await navigator.serviceWorker.getRegistration();
       if (reg) {
         await reg.showNotification(title, options);
-        return;
+        return true;
       }
     }
-    new Notification(title, options);
+    const fallback = new Notification(title, {
+      body: options.body,
+      icon: options.icon,
+      badge: options.badge,
+      dir: options.dir,
+      lang: options.lang,
+      tag: options.tag,
+      requireInteraction: true,
+      data: options.data,
+    });
+    fallback.onclick = () => {
+      window.focus();
+      fallback.close();
+    };
+    return true;
   } catch {
-    // Fallback silent ignore
+    return false;
+  }
+}
+
+const SEEN_CACHE_NAME = 'kp-seen-alerts-v1';
+const SEEN_CACHE_KEY = '/__kp_seen_alerts';
+
+/**
+ * Reads any alert IDs that were marked "seen" directly from a phone/OS notification
+ * while the app tab was closed or backgrounded, then clears the queue.
+ */
+export async function consumeQueuedSeenAlertIds(): Promise<string[]> {
+  if (typeof window === 'undefined' || !('caches' in window)) return [];
+  try {
+    const cache = await caches.open(SEEN_CACHE_NAME);
+    const res = await cache.match(SEEN_CACHE_KEY);
+    if (!res) return [];
+    const data = await res.json();
+    await cache.delete(SEEN_CACHE_KEY);
+    return Array.isArray(data) ? data.filter((x): x is string => typeof x === 'string' && x.length > 0) : [];
+  } catch {
+    return [];
   }
 }

@@ -195,21 +195,46 @@ export const AppearanceView: React.FC = () => {
               </div>
             </div>
 
-            {/* Font Size Slider */}
-            <div>
-              <div className="flex justify-between text-xs font-bold">
-                <span>حجم الخط العام</span>
-                <span className="kp-tabular">{theme.fontSize}px</span>
+            {/* Font Size & Icon Size Sliders */}
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div>
+                <div className="flex justify-between text-xs font-bold">
+                  <span>حجم الخط العام</span>
+                  <span className="kp-tabular">{theme.fontSize}px</span>
+                </div>
+                <input
+                  type="range"
+                  min="13"
+                  max="19"
+                  step="1"
+                  value={theme.fontSize}
+                  onChange={(e) => updateTheme({ fontSize: Number(e.target.value) })}
+                  className="mt-1 w-full accent-[#637EE7]"
+                />
               </div>
-              <input
-                type="range"
-                min="13"
-                max="19"
-                step="1"
-                value={theme.fontSize}
-                onChange={(e) => updateTheme({ fontSize: Number(e.target.value) })}
-                className="mt-1 w-full accent-[#637EE7]"
-              />
+
+              <div>
+                <div className="flex justify-between text-xs font-bold">
+                  <span>حجم الأيقونات</span>
+                  <span className="kp-tabular">{theme.iconSize || 18}px</span>
+                </div>
+                <input
+                  type="range"
+                  aria-label="حجم الأيقونات"
+                  min="14"
+                  max="26"
+                  step="1"
+                  value={theme.iconSize || 18}
+                  onChange={(e) => updateTheme({ iconSize: Number(e.target.value) })}
+                  className="mt-1 w-full accent-[#637EE7]"
+                />
+                <div className="mt-1.5 flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                  <BellRing className="h-[18px] w-[18px] kp-icon-color" />
+                  <Sun className="h-[18px] w-[18px] kp-icon-color" />
+                  <Moon className="h-[18px] w-[18px] kp-icon-color" />
+                  <span>معاينة الحجم</span>
+                </div>
+              </div>
             </div>
 
             {/* Alert Controls */}

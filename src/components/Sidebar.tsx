@@ -6,9 +6,10 @@ import {
   LogOut,
   Package,
   Palette,
+  RefreshCw,
   TrendingDown,
   TrendingUp,
-  Upload,
+  Truck,
   UserCog,
   Users,
   Wallet,
@@ -25,6 +26,7 @@ interface SidebarProps {
 
 const NAV_ITEMS: Array<{ id: NavSection; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'invoice', label: 'الفاتورة', icon: FileText },
+  { id: 'delivery', label: 'التوصيل والمناطق', icon: Truck },
   { id: 'accounts', label: 'حسابات المطبعة', icon: Wallet },
   { id: 'products', label: 'المنتجات', icon: Package },
   { id: 'customers', label: 'العملاء', icon: Users },
@@ -42,10 +44,24 @@ export const Sidebar: React.FC<SidebarProps> = ({ mobileOpen, onCloseMobile }) =
     user,
     cloudSynced,
     syncBusy,
+    lastSavedAt,
     signInCloud,
     signOutCloud,
-    uploadLocalToCloud,
+    saveAllNow,
   } = useApp();
+
+  const lastSavedText = useMemo(() => {
+    if (!lastSavedAt) return '';
+    try {
+      return new Date(lastSavedAt).toLocaleTimeString('ar-EG', {
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: true,
+      });
+    } catch {
+      return '';
+    }
+  }, [lastSavedAt]);
 
   // Strictly today's cashflow only (NOT the month)
   const todayStats = useMemo(
@@ -124,46 +140,63 @@ export const Sidebar: React.FC<SidebarProps> = ({ mobileOpen, onCloseMobile }) =
           })}
         </nav>
 
-        {/* Cloud Sync Block */}
+        {/* Cloud Sync Block — Automatic Cloud Persistence */}
         <div className="mx-3 mt-4 rounded-xl border border-slate-200/80 p-3 dark:border-slate-800">
           {user ? (
-            <div className="space-y-2">
-              <div className="flex items-center gap-2 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
-                <Cloud className="h-4 w-4 shrink-0" />
-                <span className="truncate">
-                  {cloudSynced ? 'متصل بالسحابة' : 'جاري المزامنة...'}
-                </span>
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-1.5">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400 min-w-0">
+                  <Cloud className="h-4 w-4 shrink-0" />
+                  <span className="truncate">
+                    {syncBusy
+                      ? 'جاري الحفظ...'
+                      : cloudSynced
+                      ? 'مزامنة تلقائية مفعّلة'
+                      : 'جاري الاتصال...'}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    disabled={syncBusy}
+                    onClick={() => void saveAllNow()}
+                    title="تحديث ومزامنة الآن"
+                    aria-label="تحديث ومزامنة الآن"
+                    className="flex items-center justify-center rounded-lg p-1 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 disabled:opacity-40 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${syncBusy ? 'animate-spin' : ''}`} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void signOutCloud()}
+                    title="تسجيل الخروج"
+                    aria-label="تسجيل الخروج من السحابة"
+                    className="flex items-center justify-center rounded-lg p-1 text-slate-400 transition hover:bg-slate-100 hover:text-rose-600 dark:hover:bg-slate-800"
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </div>
               <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
                 {user.email}
               </p>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  disabled={syncBusy}
-                  onClick={() => void uploadLocalToCloud()}
-                  className="flex flex-1 items-center justify-center gap-1 rounded-lg border border-slate-200 py-1.5 text-[11px] font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
-                >
-                  <Upload className="h-3 w-3" />
-                  <span>رفع البيانات</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void signOutCloud()}
-                  title="تسجيل الخروج"
-                  aria-label="تسجيل الخروج من السحابة"
-                  className="flex items-center justify-center rounded-lg border border-slate-200 p-1.5 text-slate-500 transition hover:bg-slate-50 hover:text-rose-600 dark:border-slate-700 dark:hover:bg-slate-800"
-                >
-                  <LogOut className="h-3.5 w-3.5" />
-                </button>
-              </div>
+              {lastSavedText && (
+                <p className="kp-tabular text-[10px] text-slate-400 dark:text-slate-500">
+                  آخر حفظ: {lastSavedText}
+                </p>
+              )}
             </div>
           ) : (
             <div className="space-y-2">
               <div className="flex items-center gap-2 text-xs font-semibold text-slate-600 dark:text-slate-300">
                 <CloudOff className="h-4 w-4 shrink-0 text-slate-400" />
-                <span>تخزين محلي نشط</span>
+                <span>حفظ تلقائي على الجهاز</span>
               </div>
+              {lastSavedText && (
+                <p className="kp-tabular text-[10px] text-slate-400 dark:text-slate-500">
+                  آخر حفظ محلي: {lastSavedText}
+                </p>
+              )}
               <button
                 type="button"
                 disabled={syncBusy}
@@ -172,8 +205,11 @@ export const Sidebar: React.FC<SidebarProps> = ({ mobileOpen, onCloseMobile }) =
                 style={{ backgroundColor: theme.accentColor }}
               >
                 <Cloud className="h-3.5 w-3.5" />
-                <span>{syncBusy ? 'جاري الربط...' : 'ربط السحابة (Google)'}</span>
+                <span>{syncBusy ? 'جاري الربط...' : 'دخول مرة واحدة للمزامنة'}</span>
               </button>
+              <p className="text-[10px] leading-relaxed text-slate-400 dark:text-slate-500">
+                بعد الدخول مرة واحدة يظل الحساب متصلاً وتُرفع بياناتك تلقائياً.
+              </p>
             </div>
           )}
         </div>

@@ -2,7 +2,9 @@ import type {
   AlertEvent,
   AttendanceRecord,
   Category,
+  Courier,
   Customer,
+  DeliveryZone,
   Employee,
   Invoice,
   Product,
@@ -43,6 +45,7 @@ export const DEFAULT_THEME_SETTINGS: ThemeSettings = {
   sidebarPosition: 'right',
   textAlign: 'right',
   fontSize: 15,
+  iconSize: 18,
   accentColor: '#637EE7',
   bgColor: '#F4F6FB',
   surfaceColor: '#FFFFFF',
@@ -364,6 +367,7 @@ export function createSeedData() {
       message: 'تم صرف سلفة بقيمة 400 ج.م للموظف مصطفى جمال',
       alertType: 'advance',
       dateStr: today,
+      seen: false,
       createdAt: nowIso,
     },
     {
@@ -372,8 +376,20 @@ export function createSeedData() {
       message: 'علي طارق سجل حضور متأخر 135 دقيقة — خصم نصف يوم تلقائي',
       alertType: 'attendance',
       dateStr: today,
+      seen: false,
       createdAt: nowIso,
     },
+  ];
+
+  const deliveryZones: DeliveryZone[] = [
+    { id: 'zone-center', name: 'وسط البلد', price: 30, notes: 'توصيل خلال ساعتين', createdAt: nowIso, updatedAt: nowIso },
+    { id: 'zone-nasr', name: 'مدينة نصر', price: 50, notes: 'توصيل في نفس اليوم', createdAt: nowIso, updatedAt: nowIso },
+    { id: 'zone-maadi', name: 'المعادي', price: 45, notes: '', createdAt: nowIso, updatedAt: nowIso },
+  ];
+
+  const couriers: Courier[] = [
+    { id: 'cour-1', name: 'سعيد فتحي', phone: '01044556677', notes: 'موتوسيكل - وردية صباحية', createdAt: nowIso, updatedAt: nowIso },
+    { id: 'cour-2', name: 'كريم ناصر', phone: '01188990011', notes: 'وردية مسائية', createdAt: nowIso, updatedAt: nowIso },
   ];
 
   return {
@@ -386,5 +402,7 @@ export function createSeedData() {
     invoices,
     transactions,
     alerts,
+    deliveryZones,
+    couriers,
   };
 }

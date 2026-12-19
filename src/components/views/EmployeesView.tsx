@@ -1,10 +1,13 @@
 import React, { useMemo, useState } from 'react';
 import {
   CalendarClock,
+  CheckCircle2,
+  History,
   Lock,
   LogIn,
   LogOut as LogOutIcon,
   Pencil,
+  Sun,
   Trash2,
   UserPlus,
   Wallet,
@@ -19,6 +22,7 @@ import {
   formatCurrency,
   getCurrentTimeHHMM,
   getNextPaydayInfo,
+  isFriday,
 } from '../../utils/calculations';
 import { PasswordGateModal } from '../QuickModals';
 
@@ -38,8 +42,10 @@ export const EmployeesView: React.FC = () => {
     deleteEmployee,
     recordCheckIn,
     recordCheckOut,
+    recordHistoricalAttendance,
     updateAttendanceRecord,
     deleteAttendanceRecord,
+    addAdvance,
     deleteAdvance,
     setShowQuickAdvance,
   } = useApp();
@@ -56,12 +62,26 @@ export const EmployeesView: React.FC = () => {
   const [eStart, setEStart] = useState('09:00');
   const [eEnd, setEEnd] = useState('18:00');
 
-  // Password gate for editing/deleting attendance records
+  // Password gate for editing/deleting attendance records or opening historical backfill
   const [pendingAction, setPendingAction] = useState<
     | { type: 'edit'; record: AttendanceRecord }
     | { type: 'delete'; record: AttendanceRecord }
+    | { type: 'backfill' }
     | null
   >(null);
+
+  // Historical month backfill modal (unlocked once per modal session after password verification)
+  const [showBackfillModal, setShowBackfillModal] = useState(false);
+  const [bfEmpId, setBfEmpId] = useState('');
+  const [bfDate, setBfDate] = useState(todayStr);
+  const [bfType, setBfType] = useState<'late' | 'present' | 'absent' | 'advance'>('late');
+  const [bfCheckIn, setBfCheckIn] = useState('11:30');
+  const [bfCheckOut, setBfCheckOut] = useState('');
+  const [bfAmount, setBfAmount] = useState('');
+  const [bfNotes, setBfNotes] = useState('');
+  const [bfRecordCashflow, setBfRecordCashflow] = useState(false);
+  const [bfSavedMsg, setBfSavedMsg] = useState('');
+  const [bfBusy, setBfBusy] = useState(false);
 
   const [editingAtt, setEditingAtt] = useState<AttendanceRecord | null>(null);
   const [attIn, setAttIn] = useState('');
@@ -69,6 +89,9 @@ export const EmployeesView: React.FC = () => {
   const [attStatus, setAttStatus] = useState<'present' | 'late' | 'absent'>('present');
   const [attNotes, setAttNotes] = useState('');
 
+  const isTodayFriday = useMemo(() => isFriday(todayStr), [todayStr]);
+  const isBfDateFriday = useMemo(() => isFriday(bfDate), [bfDate]);
+  const monthStartStr = `${monthKey}-01`;
   const payday = useMemo(() => getNextPaydayInfo(now), [now]);
 
   const previewHours = useMemo(() => calculateShiftHours(eStart, eEnd), [eStart, eEnd]);
@@ -124,6 +147,12 @@ export const EmployeesView: React.FC = () => {
     if (!pendingAction) return;
     if (pendingAction.type === 'delete') {
       void deleteAttendanceRecord(pendingAction.record.id);
+    } else if (pendingAction.type === 'backfill') {
+      setBfEmpId((prev) => prev || employees[0]?.id || '');
+      setBfDate(todayStr);
+      setBfSavedMsg('');
+      setBfRecordCashflow(false);
+      setShowBackfillModal(true);
     } else {
       const rec = pendingAction.record;
       setEditingAtt(rec);
@@ -133,6 +162,48 @@ export const EmployeesView: React.FC = () => {
       setAttNotes(rec.notes || '');
     }
     setPendingAction(null);
+  };
+
+  const handleSaveBackfill = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const targetEmpId = bfEmpId || employees[0]?.id;
+    if (!targetEmpId || !bfDate) return;
+    setBfBusy(true);
+    setBfSavedMsg('');
+    try {
+      if (bfType === 'advance') {
+        const amt = Number(bfAmount);
+        if (!amt || amt <= 0) return;
+        await addAdvance({
+          employeeId: targetEmpId,
+          amount: amt,
+          dateStr: bfDate,
+          reason: bfNotes.trim() || 'سلفة سابقة مسجلة من بداية الشهر',
+          recordCashflow: bfRecordCashflow,
+        });
+        setBfAmount('');
+        setBfNotes('');
+        setBfSavedMsg(`تم توثيق سلفة بمبلغ ${formatCurrency(amt)} بتاريخ ${bfDate}.`);
+      } else {
+        if (isFriday(bfDate)) return;
+        const ok = await recordHistoricalAttendance({
+          employeeId: targetEmpId,
+          dateStr: bfDate,
+          status: bfType,
+          checkIn: bfType === 'absent' ? '' : bfCheckIn,
+          checkOut: bfType === 'absent' ? '' : bfCheckOut,
+          notes: bfNotes.trim() || 'توثيق يدوي من بداية الشهر',
+        });
+        if (ok) {
+          setBfNotes('');
+          const label =
+            bfType === 'absent' ? 'غياب' : bfType === 'late' ? 'تأخير' : 'حضور';
+          setBfSavedMsg(`تم توثيق سجل (${label}) بتاريخ ${bfDate} بنجاح.`);
+        }
+      }
+    } finally {
+      setBfBusy(false);
+    }
   };
 
   const handleSaveAttEdit = async (e: React.FormEvent) => {
@@ -156,7 +227,7 @@ export const EmployeesView: React.FC = () => {
             العاملين والرواتب والحضور
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            حساب اليوم والساعة تلقائي · التأخير ساعتين يخصم نصف يوم · تعديل الحضور محمي بكلمة مرور.
+            حساب اليوم والساعة تلقائي · التأخير ساعتين يخصم نصف يوم · الجمعة إجازة رسمية · تعديل الحضور محمي بكلمة مرور.
           </p>
         </div>
 
@@ -169,6 +240,15 @@ export const EmployeesView: React.FC = () => {
                 : `استحقاق الرواتب: ${payday.formattedDate} (متبقي ${payday.daysRemaining} يوم)`}
             </span>
           </div>
+
+          <button
+            type="button"
+            onClick={() => setPendingAction({ type: 'backfill' })}
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-800 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
+          >
+            <History className="h-4 w-4" />
+            <span>توثيق سجلات أول الشهر</span>
+          </button>
 
           <button
             type="button"
@@ -193,6 +273,19 @@ export const EmployeesView: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {/* Friday Official Holiday Notice Banner */}
+      {isTodayFriday && (
+        <div className="flex items-center gap-3 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-bold text-emerald-900 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200">
+          <Sun className="h-5 w-5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+          <div>
+            <div>الجمعة إجازة رسمية للمطبعة</div>
+            <p className="text-xs font-normal text-emerald-700 dark:text-emerald-300">
+              تسجيل الحضور والانصراف والتأخير والغياب مغلق تلقائياً اليوم ولا يُحسب أي خصم.
+            </p>
+          </div>
+        </div>
+      )}
 
       {/* Tabs */}
       <div className="flex w-fit items-center gap-1 rounded-xl bg-slate-200/70 p-1 dark:bg-slate-800">
@@ -427,6 +520,12 @@ export const EmployeesView: React.FC = () => {
                       </span>
                     </div>
                     <div className="flex justify-between">
+                      <span className="text-slate-500">خصم الغياب ({summary.absentDays} يوم)</span>
+                      <span className="kp-tabular font-bold text-rose-700">
+                        - {formatCurrency(summary.absentAmount)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
                       <span className="text-slate-500">إجمالي السلف هذا الشهر</span>
                       <span className="kp-tabular font-bold text-amber-600">
                         - {formatCurrency(summary.advancesTotal)}
@@ -442,7 +541,12 @@ export const EmployeesView: React.FC = () => {
 
                   {/* Quick Today Check-in / Check-out */}
                   <div className="mt-4 flex flex-wrap items-center gap-2">
-                    {!todayAtt ? (
+                    {isTodayFriday ? (
+                      <div className="flex flex-1 min-h-[38px] items-center justify-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 py-2 text-xs font-bold text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300">
+                        <Sun className="h-4 w-4" />
+                        <span>إجازة رسمية (يوم الجمعة)</span>
+                      </div>
+                    ) : !todayAtt ? (
                       <button
                         type="button"
                         onClick={() => void recordCheckIn(emp.id, getCurrentTimeHHMM(), todayStr)}
@@ -610,11 +714,199 @@ export const EmployeesView: React.FC = () => {
         description={
           pendingAction?.type === 'delete'
             ? 'لا يمكن حذف سجل الحضور والانصراف إلا بعد إدخال كلمة المرور المعتمدة.'
+            : pendingAction?.type === 'backfill'
+            ? 'توثيق سجلات بداية الشهر (التأخير والغياب والسلف السابقة) متاح فقط بعد إدخال كلمة المرور المعتمدة.'
             : 'لا يمكن تعديل سجل الحضور والانصراف إلا بعد إدخال كلمة المرور المعتمدة.'
         }
         onVerified={handlePasswordVerified}
         onClose={() => setPendingAction(null)}
       />
+
+      {/* Unlocked Historical Month Backfill Modal */}
+      {showBackfillModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-700 dark:bg-slate-900">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3 dark:border-slate-800">
+              <div>
+                <h3 className="text-base font-extrabold">توثيق سجلات من أول الشهر</h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  سجّل التأخير أو الغياب أو السلف السابقة من {monthStartStr} حتى اليوم — تظل النافذة مفتوحة لإضافة أكثر من سجل.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowBackfillModal(false)}
+                aria-label="إغلاق نافذة التوثيق"
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {bfSavedMsg && (
+              <div className="mt-3 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300">
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
+                <span>{bfSavedMsg}</span>
+              </div>
+            )}
+
+            <form onSubmit={(e) => void handleSaveBackfill(e)} className="mt-4 space-y-3">
+              <div>
+                <label htmlFor="bf-emp" className="mb-1 block text-xs font-bold">
+                  الموظف
+                </label>
+                <select
+                  id="bf-emp"
+                  value={bfEmpId || employees[0]?.id || ''}
+                  onChange={(e) => setBfEmpId(e.target.value)}
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                >
+                  {employees.map((emp) => (
+                    <option key={emp.id} value={emp.id}>
+                      {emp.name} ({emp.shiftStart} - {emp.shiftEnd})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label htmlFor="bf-date" className="mb-1 block text-xs font-bold">
+                    التاريخ
+                  </label>
+                  <input
+                    id="bf-date"
+                    type="date"
+                    required
+                    value={bfDate}
+                    onChange={(e) => setBfDate(e.target.value)}
+                    className="kp-tabular w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="bf-type" className="mb-1 block text-xs font-bold">
+                    نوع السجل
+                  </label>
+                  <select
+                    id="bf-type"
+                    value={bfType}
+                    onChange={(e) =>
+                      setBfType(e.target.value as 'late' | 'present' | 'absent' | 'advance')
+                    }
+                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-bold dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                  >
+                    <option value="late">تأخير</option>
+                    <option value="absent">غياب (خصم يوم)</option>
+                    <option value="present">حضور منضبط</option>
+                    <option value="advance">سلفة سابقة</option>
+                  </select>
+                </div>
+              </div>
+
+              {bfType !== 'advance' && isBfDateFriday && (
+                <div className="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-bold text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300">
+                  <Sun className="h-4 w-4 shrink-0" />
+                  <span>هذا التاريخ يوافق يوم الجمعة (إجازة رسمية) — اختر يوماً آخر لتسجيل الحضور أو التأخير أو الغياب.</span>
+                </div>
+              )}
+
+              {(bfType === 'late' || bfType === 'present') && (
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label htmlFor="bf-in" className="mb-1 block text-xs font-bold">
+                      وقت الحضور
+                    </label>
+                    <input
+                      id="bf-in"
+                      type="time"
+                      required
+                      value={bfCheckIn}
+                      onChange={(e) => setBfCheckIn(e.target.value)}
+                      className="kp-tabular w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="bf-out" className="mb-1 block text-xs font-bold">
+                      وقت الانصراف (اختياري)
+                    </label>
+                    <input
+                      id="bf-out"
+                      type="time"
+                      value={bfCheckOut}
+                      onChange={(e) => setBfCheckOut(e.target.value)}
+                      className="kp-tabular w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {bfType === 'advance' && (
+                <>
+                  <div>
+                    <label htmlFor="bf-amount" className="mb-1 block text-xs font-bold">
+                      مبلغ السلفة (ج.م)
+                    </label>
+                    <input
+                      id="bf-amount"
+                      type="number"
+                      min="1"
+                      step="0.5"
+                      required
+                      value={bfAmount}
+                      onChange={(e) => setBfAmount(e.target.value)}
+                      placeholder="مثال: 300"
+                      className="kp-tabular w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-bold dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                    />
+                  </div>
+
+                  <label className="flex cursor-pointer items-center gap-2 rounded-xl bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 dark:bg-slate-800/70 dark:text-slate-300">
+                    <input
+                      type="checkbox"
+                      checked={bfRecordCashflow}
+                      onChange={(e) => setBfRecordCashflow(e.target.checked)}
+                      className="h-4 w-4 rounded border-slate-300"
+                    />
+                    <span>خصم أيضاً من خزنة اليوم (اتركه غير محدد للسلف السابقة)</span>
+                  </label>
+                </>
+              )}
+
+              <div>
+                <label htmlFor="bf-notes" className="mb-1 block text-xs font-bold">
+                  {bfType === 'advance' ? 'السبب / ملاحظات' : 'ملاحظات (اختياري)'}
+                </label>
+                <input
+                  id="bf-notes"
+                  type="text"
+                  value={bfNotes}
+                  onChange={(e) => setBfNotes(e.target.value)}
+                  placeholder={bfType === 'advance' ? 'مثال: سلفة يوم 5' : 'مثال: تأخر ساعتين ونصف'}
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                />
+              </div>
+
+              <div className="flex items-center gap-2 pt-1">
+                <button
+                  type="submit"
+                  disabled={bfBusy || (bfType !== 'advance' && isBfDateFriday) || employees.length === 0}
+                  className="flex-1 rounded-xl py-2.5 text-sm font-bold text-white transition hover:opacity-90 disabled:opacity-50"
+                  style={{ backgroundColor: theme.accentColor }}
+                >
+                  {bfBusy ? 'جاري الحفظ...' : 'حفظ السجل'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowBackfillModal(false)}
+                  className="rounded-xl border border-slate-300 px-4 py-2.5 text-xs font-bold text-slate-600 dark:border-slate-700 dark:text-slate-300"
+                >
+                  تم / إغلاق
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Unlocked Attendance Edit Modal */}
       {editingAtt && (

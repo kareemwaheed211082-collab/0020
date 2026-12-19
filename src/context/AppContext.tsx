@@ -27,8 +27,10 @@ import type {
   AlertType,
   AttendanceRecord,
   Category,
+  Courier,
   Customer,
   CustomerType,
+  DeliveryZone,
   Employee,
   Invoice,
   NavSection,
@@ -44,10 +46,12 @@ import {
   getCurrentTimeHHMM,
   getLocalDateStr,
   getMonthKey,
+  isFriday,
   isHalfDayPenalty,
   sortAndNumberCustomers,
 } from '../utils/calculations';
 import {
+  consumeQueuedSeenAlertIds,
   playAlertTone,
   sendBrowserNotification,
   triggerVibration,
@@ -72,6 +76,8 @@ interface PersistedState {
   attendance: AttendanceRecord[];
   advances: SalaryAdvance[];
   alerts: AlertEvent[];
+  deliveryZones: DeliveryZone[];
+  couriers: Courier[];
   theme: ThemeSettings;
   nextInvoiceSeq: number;
 }
@@ -92,10 +98,16 @@ function loadLocalState(): PersistedState {
         attendance: Array.isArray(parsed.attendance) ? parsed.attendance : seed.attendance,
         advances: Array.isArray(parsed.advances) ? parsed.advances : seed.advances,
         alerts: Array.isArray(parsed.alerts) ? parsed.alerts : seed.alerts,
+        deliveryZones: Array.isArray(parsed.deliveryZones) ? parsed.deliveryZones : seed.deliveryZones,
+        couriers: Array.isArray(parsed.couriers) ? parsed.couriers : seed.couriers,
         theme: parsed.theme
           ? {
               ...DEFAULT_THEME_SETTINGS,
               ...parsed.theme,
+              iconSize:
+                typeof parsed.theme.iconSize === 'number'
+                  ? parsed.theme.iconSize
+                  : DEFAULT_THEME_SETTINGS.iconSize,
               invoiceConfig: {
                 ...DEFAULT_INVOICE_CONFIG,
                 ...(parsed.theme.invoiceConfig || {}),
@@ -140,6 +152,13 @@ export interface SaveInvoicePayload {
   items: Invoice['items'];
   subtotal: number;
   discount: number;
+  hasDelivery?: boolean;
+  deliveryZoneId?: string;
+  deliveryZoneName?: string;
+  deliveryFee?: number;
+  courierId?: string;
+  courierName?: string;
+  courierPhone?: string;
   total: number;
   paid: number;
   remaining: number;
@@ -155,9 +174,11 @@ export interface AppContextValue {
   authReady: boolean;
   cloudSynced: boolean;
   syncBusy: boolean;
+  lastSavedAt: string | null;
   signInCloud: () => Promise<void>;
   signOutCloud: () => Promise<void>;
   uploadLocalToCloud: () => Promise<void>;
+  saveAllNow: () => Promise<void>;
 
   // Live Clock
   now: Date;
@@ -174,6 +195,8 @@ export interface AppContextValue {
   attendance: AttendanceRecord[];
   advances: SalaryAdvance[];
   alerts: AlertEvent[];
+  deliveryZones: DeliveryZone[];
+  couriers: Courier[];
   theme: ThemeSettings;
   nextInvoiceNumber: string;
 
@@ -206,15 +229,31 @@ export interface AppContextValue {
   addTransaction: (t: { type: 'income' | 'expense'; category: string; amount: number; description: string; dateStr?: string }) => Promise<void>;
   deleteTransaction: (id: string) => Promise<void>;
 
+  // Mutations — Delivery Zones & Couriers
+  addDeliveryZone: (z: Omit<DeliveryZone, 'id'>) => Promise<void>;
+  updateDeliveryZone: (id: string, z: Partial<Omit<DeliveryZone, 'id'>>) => Promise<void>;
+  deleteDeliveryZone: (id: string) => Promise<void>;
+  addCourier: (c: Omit<Courier, 'id'>) => Promise<void>;
+  updateCourier: (id: string, c: Partial<Omit<Courier, 'id'>>) => Promise<void>;
+  deleteCourier: (id: string) => Promise<void>;
+
   // Mutations — Employees, Attendance & Advances
   addEmployee: (e: Omit<Employee, 'id'>) => Promise<void>;
   updateEmployee: (id: string, e: Partial<Omit<Employee, 'id'>>) => Promise<void>;
   deleteEmployee: (id: string) => Promise<void>;
-  recordCheckIn: (employeeId: string, customTime?: string, dateStr?: string, notes?: string) => Promise<void>;
+  recordCheckIn: (employeeId: string, customTime?: string, dateStr?: string, notes?: string) => Promise<boolean>;
   recordCheckOut: (attendanceId: string, customTime?: string) => Promise<void>;
+  recordHistoricalAttendance: (payload: {
+    employeeId: string;
+    dateStr: string;
+    status: 'present' | 'late' | 'absent';
+    checkIn?: string;
+    checkOut?: string;
+    notes?: string;
+  }) => Promise<boolean>;
   updateAttendanceRecord: (id: string, updates: { checkIn: string; checkOut: string; status: 'present' | 'late' | 'absent'; notes?: string }) => Promise<void>;
   deleteAttendanceRecord: (id: string) => Promise<void>;
-  addAdvance: (payload: { employeeId: string; amount: number; reason: string; dateStr?: string }) => Promise<void>;
+  addAdvance: (payload: { employeeId: string; amount: number; reason: string; dateStr?: string; recordCashflow?: boolean }) => Promise<void>;
   deleteAdvance: (id: string) => Promise<void>;
 
   // Theme & Alerts
@@ -223,6 +262,9 @@ export interface AppContextValue {
   toggleDarkMode: () => void;
   resetTheme: () => void;
   triggerAlert: (title: string, message: string, alertType: AlertType, persistToCloud?: boolean) => Promise<void>;
+  markAlertSeen: (id: string, seen?: boolean) => Promise<void>;
+  markAllAlertsSeen: () => Promise<void>;
+  unseenAlertsCount: number;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -250,8 +292,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [attendance, setAttendance] = useState<AttendanceRecord[]>(init.attendance);
   const [advances, setAdvances] = useState<SalaryAdvance[]>(init.advances);
   const [alerts, setAlerts] = useState<AlertEvent[]>(init.alerts);
+  const [deliveryZones, setDeliveryZones] = useState<DeliveryZone[]>(init.deliveryZones);
+  const [couriers, setCouriers] = useState<Courier[]>(init.couriers);
   const [theme, setTheme] = useState<ThemeSettings>(init.theme);
   const [nextInvoiceSeq, setNextInvoiceSeq] = useState<number>(init.nextInvoiceSeq);
+  const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
 
   const [activeBanner, setActiveBanner] = useState<AlertEvent | null>(null);
   const [showQuickExpense, setShowQuickExpense] = useState(false);
@@ -261,6 +306,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const seenAlertIdsRef = useRef<Set<string>>(new Set(init.alerts.map((a) => a.id)));
   const firstAlertSnapshotRef = useRef(true);
   const themeSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const autoSyncedUidRef = useRef<string | null>(null);
 
   const todayStr = getLocalDateStr(now);
   const monthKey = getMonthKey(now);
@@ -288,6 +334,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     root.style.setProperty('--kp-icon', theme.iconColor);
     root.style.setProperty('--kp-sidebar', theme.sidebarColor);
     root.style.setProperty('--kp-font-size', `${theme.fontSize}px`);
+    root.style.setProperty('--kp-icon-size', `${theme.iconSize || 18}px`);
     root.style.setProperty('--kp-text-align', theme.textAlign);
 
     const metaTheme = document.querySelector('meta[name="theme-color"]');
@@ -309,6 +356,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         attendance,
         advances,
         alerts: alerts.slice(0, 50),
+        deliveryZones,
+        couriers,
         theme,
         nextInvoiceSeq,
       };
@@ -326,6 +375,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     attendance,
     advances,
     alerts,
+    deliveryZones,
+    couriers,
     theme,
     nextInvoiceSeq,
   ]);
@@ -349,14 +400,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (bannerTimerRef.current) clearTimeout(bannerTimerRef.current);
       bannerTimerRef.current = setTimeout(() => {
         setActiveBanner(null);
-      }, 7500);
+      }, 12000);
 
       if (theme.soundAlerts) {
         playAlertTone(event.alertType);
       }
       triggerVibration();
       if (theme.browserAlerts) {
-        void sendBrowserNotification(event.title, event.message);
+        void sendBrowserNotification(event.title, event.message, {
+          alertId: event.id,
+          alertType: event.alertType,
+        });
       }
     },
     [theme.soundAlerts, theme.browserAlerts]
@@ -465,6 +519,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
       if (items.length > 0) setAlerts(items);
     });
+    listen<DeliveryZone>('deliveryZones', setDeliveryZones, 120, (items) => {
+      if (items.length > 0) setDeliveryZones(items);
+    });
+    listen<Courier>('couriers', setCouriers, 80, (items) => {
+      if (items.length > 0) setCouriers(items);
+    });
 
     // Settings listener
     const settingsPath = `users/${uid}/settings`;
@@ -504,6 +564,82 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [nextInvoiceSeq]
   );
 
+  const markAlertSeen = useCallback(async (id: string, seen = true) => {
+    const seenAt = seen ? new Date().toISOString() : '';
+    setAlerts((prev) =>
+      prev.map((a) => (a.id === id ? { ...a, seen, seenAt: seen ? seenAt : undefined } : a))
+    );
+    setActiveBanner((cur) => (cur && cur.id === id && seen ? null : cur));
+
+    const ownerId = auth.currentUser?.uid;
+    if (ownerId && id && !id.startsWith('local-')) {
+      try {
+        await updateDoc(doc(db, 'users', ownerId, 'alerts', id), {
+          seen,
+          seenAt,
+        });
+      } catch {
+        // Alert might be local-only (e.g., test alert or auth notice)
+      }
+    }
+  }, []);
+
+  const markAllAlertsSeen = useCallback(async () => {
+    const seenAt = new Date().toISOString();
+    const unseenIds = alerts.filter((a) => !a.seen).map((a) => a.id);
+    if (unseenIds.length === 0) return;
+
+    setAlerts((prev) => prev.map((a) => (a.seen ? a : { ...a, seen: true, seenAt })));
+    setActiveBanner(null);
+
+    const ownerId = auth.currentUser?.uid;
+    if (ownerId) {
+      const batch = writeBatch(db);
+      unseenIds.slice(0, 40).forEach((id) => {
+        batch.update(doc(db, 'users', ownerId, 'alerts', id), { seen: true, seenAt });
+      });
+      try {
+        await batch.commit();
+      } catch {
+        // Some alerts may be local-only; local state is already marked seen
+      }
+    }
+  }, [alerts]);
+
+  // Listen to Service Worker interactive notification clicks (from phone lock screen / OS tray)
+  useEffect(() => {
+    const syncQueued = async () => {
+      const ids = await consumeQueuedSeenAlertIds();
+      if (ids.length > 0) {
+        for (const id of ids) {
+          void markAlertSeen(id, true);
+        }
+      }
+    };
+    void syncQueued();
+
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    const handleMessage = (event: MessageEvent) => {
+      const data = event.data as { type?: string; alertId?: string } | undefined;
+      if (!data?.type || !data.alertId) return;
+      if (data.type === 'ALERT_MARK_SEEN') {
+        void markAlertSeen(data.alertId, true);
+      } else if (data.type === 'ALERT_OPENED') {
+        const found = alerts.find((a) => a.id === data.alertId);
+        if (found) setActiveBanner(found);
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', handleMessage);
+    return () => {
+      navigator.serviceWorker.removeEventListener('message', handleMessage);
+    };
+  }, [markAlertSeen, alerts]);
+
+  const unseenAlertsCount = useMemo(
+    () => alerts.filter((a) => !a.seen).length,
+    [alerts]
+  );
+
   const triggerAlert = useCallback(
     async (title: string, message: string, alertType: AlertType, persistToCloud = true) => {
       const id = generateId('al');
@@ -514,6 +650,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         message,
         alertType,
         dateStr: getLocalDateStr(),
+        seen: false,
         createdAt: nowIso,
       };
       seenAlertIdsRef.current.add(id);
@@ -529,6 +666,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             message: message.slice(0, 400),
             alertType,
             dateStr: event.dateStr,
+            seen: false,
+            seenAt: '',
             ownerId,
             createdAt: serverTimestamp(),
           });
@@ -558,89 +697,315 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setCloudSynced(false);
   }, []);
 
-  const uploadLocalToCloud = useCallback(async () => {
+  const uploadLocalToCloud = useCallback(async (silent = false) => {
     const ownerId = auth.currentUser?.uid;
     if (!ownerId) return;
     setSyncBusy(true);
     try {
-      const batch = writeBatch(db);
+      const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+
       categories.forEach((c) => {
-        batch.set(doc(db, 'users', ownerId, 'categories', c.id), {
-          name: c.name.slice(0, 100),
-          ownerId,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
+        ops.push((b) =>
+          b.set(
+            doc(db, 'users', ownerId, 'categories', c.id),
+            {
+              name: c.name.slice(0, 100),
+              ownerId,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          )
+        );
       });
       products.forEach((p) => {
-        batch.set(doc(db, 'users', ownerId, 'products', p.id), {
-          name: p.name.slice(0, 150),
-          categoryId: p.categoryId,
-          unitType: p.unitType,
-          ...(p.defaultSize ? { defaultSize: p.defaultSize.slice(0, 60) } : {}),
-          ...(typeof p.widthCm === 'number' ? { widthCm: p.widthCm } : {}),
-          ...(typeof p.heightCm === 'number' ? { heightCm: p.heightCm } : {}),
-          retailPrice: p.retailPrice,
-          wholesalePrice: p.wholesalePrice,
-          ...(p.notes ? { notes: p.notes.slice(0, 300) } : {}),
-          ownerId,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
+        ops.push((b) =>
+          b.set(
+            doc(db, 'users', ownerId, 'products', p.id),
+            {
+              name: p.name.slice(0, 150),
+              categoryId: p.categoryId,
+              unitType: p.unitType,
+              ...(p.defaultSize ? { defaultSize: p.defaultSize.slice(0, 60) } : {}),
+              ...(typeof p.widthCm === 'number' ? { widthCm: p.widthCm } : {}),
+              ...(typeof p.heightCm === 'number' ? { heightCm: p.heightCm } : {}),
+              retailPrice: p.retailPrice,
+              wholesalePrice: p.wholesalePrice,
+              ...(p.notes ? { notes: p.notes.slice(0, 300) } : {}),
+              ownerId,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          )
+        );
       });
       rawCustomers.forEach((c) => {
-        batch.set(doc(db, 'users', ownerId, 'customers', c.id), {
-          name: c.name.slice(0, 150),
-          phone: (c.phone || '').slice(0, 40),
-          address: (c.address || '').slice(0, 300),
-          type: c.type,
-          invoiceCount: c.invoiceCount,
-          debt: c.debt,
-          totalSpent: c.totalSpent,
-          ownerId,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
+        ops.push((b) =>
+          b.set(
+            doc(db, 'users', ownerId, 'customers', c.id),
+            {
+              name: c.name.slice(0, 150),
+              phone: (c.phone || '').slice(0, 40),
+              address: (c.address || '').slice(0, 300),
+              type: c.type,
+              invoiceCount: c.invoiceCount,
+              debt: c.debt,
+              totalSpent: c.totalSpent,
+              ownerId,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          )
+        );
       });
       employees.forEach((e) => {
-        batch.set(doc(db, 'users', ownerId, 'employees', e.id), {
-          name: e.name.slice(0, 150),
-          role: (e.role || '').slice(0, 100),
-          phone: (e.phone || '').slice(0, 40),
-          monthlySalary: e.monthlySalary,
-          shiftStart: e.shiftStart,
-          shiftEnd: e.shiftEnd,
-          workHoursPerDay: e.workHoursPerDay,
-          ownerId,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
+        ops.push((b) =>
+          b.set(
+            doc(db, 'users', ownerId, 'employees', e.id),
+            {
+              name: e.name.slice(0, 150),
+              role: (e.role || '').slice(0, 100),
+              phone: (e.phone || '').slice(0, 40),
+              monthlySalary: e.monthlySalary,
+              shiftStart: e.shiftStart,
+              shiftEnd: e.shiftEnd,
+              workHoursPerDay: e.workHoursPerDay,
+              ownerId,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          )
+        );
       });
-      transactions.slice(0, 30).forEach((t) => {
-        batch.set(doc(db, 'users', ownerId, 'transactions', t.id), {
-          type: t.type,
-          category: t.category.slice(0, 80),
-          amount: Math.max(0.01, t.amount),
-          description: (t.description || '').slice(0, 300),
-          dateStr: t.dateStr,
-          ...(t.referenceId ? { referenceId: t.referenceId.slice(0, 128) } : {}),
-          ownerId,
-          createdAt: serverTimestamp(),
-        });
+      deliveryZones.forEach((z) => {
+        ops.push((b) =>
+          b.set(
+            doc(db, 'users', ownerId, 'deliveryZones', z.id),
+            {
+              name: z.name.slice(0, 120),
+              price: Math.max(0, Number(z.price) || 0),
+              ...(z.notes ? { notes: z.notes.slice(0, 300) } : {}),
+              ownerId,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          )
+        );
       });
-      batch.set(doc(db, 'users', ownerId, 'settings', 'main'), {
-        ...theme,
-        ownerId,
-        updatedAt: serverTimestamp(),
+      couriers.forEach((c) => {
+        ops.push((b) =>
+          b.set(
+            doc(db, 'users', ownerId, 'couriers', c.id),
+            {
+              name: c.name.slice(0, 120),
+              phone: (c.phone || '').slice(0, 40),
+              ...(c.notes ? { notes: c.notes.slice(0, 300) } : {}),
+              ownerId,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          )
+        );
       });
-      await batch.commit();
-      void triggerAlert('تم رفع البيانات', 'تمت مزامنة البيانات المحلية مع السحابة بنجاح.', 'income', false);
+      attendance.slice(0, 80).forEach((a) => {
+        ops.push((b) =>
+          b.set(
+            doc(db, 'users', ownerId, 'attendance', a.id),
+            {
+              employeeId: a.employeeId,
+              employeeName: a.employeeName.slice(0, 150),
+              dateStr: a.dateStr,
+              checkIn: a.checkIn || '',
+              checkOut: a.checkOut || '',
+              lateMinutes: Math.max(0, Number(a.lateMinutes) || 0),
+              halfDayPenalty: Boolean(a.halfDayPenalty),
+              status: a.status,
+              ...(a.notes ? { notes: a.notes.slice(0, 300) } : {}),
+              ownerId,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          )
+        );
+      });
+      advances.slice(0, 60).forEach((adv) => {
+        ops.push((b) =>
+          b.set(
+            doc(db, 'users', ownerId, 'advances', adv.id),
+            {
+              employeeId: adv.employeeId,
+              employeeName: adv.employeeName.slice(0, 150),
+              amount: Math.max(0.01, Number(adv.amount) || 0.01),
+              dateStr: adv.dateStr,
+              monthKey: adv.monthKey,
+              ...(adv.reason ? { reason: adv.reason.slice(0, 300) } : {}),
+              ownerId,
+              createdAt: serverTimestamp(),
+            },
+            { merge: true }
+          )
+        );
+      });
+      invoices.slice(0, 60).forEach((inv) => {
+        ops.push((b) =>
+          b.set(
+            doc(db, 'users', ownerId, 'invoices', inv.id),
+            {
+              invoiceNumber: inv.invoiceNumber.slice(0, 60),
+              customerId: inv.customerId,
+              customerName: inv.customerName.slice(0, 150),
+              customerPhone: (inv.customerPhone || '').slice(0, 40),
+              customerAddress: (inv.customerAddress || '').slice(0, 300),
+              customerType: inv.customerType,
+              sellerName: (inv.sellerName || '').slice(0, 120),
+              items: inv.items.slice(0, 50),
+              subtotal: inv.subtotal,
+              discount: inv.discount,
+              ...(inv.hasDelivery !== undefined ? { hasDelivery: Boolean(inv.hasDelivery) } : {}),
+              ...(inv.deliveryZoneId ? { deliveryZoneId: inv.deliveryZoneId.slice(0, 128) } : {}),
+              ...(inv.deliveryZoneName ? { deliveryZoneName: inv.deliveryZoneName.slice(0, 120) } : {}),
+              ...(typeof inv.deliveryFee === 'number' ? { deliveryFee: inv.deliveryFee } : {}),
+              ...(inv.courierId ? { courierId: inv.courierId.slice(0, 128) } : {}),
+              ...(inv.courierName ? { courierName: inv.courierName.slice(0, 120) } : {}),
+              ...(inv.courierPhone ? { courierPhone: inv.courierPhone.slice(0, 40) } : {}),
+              total: inv.total,
+              paid: inv.paid,
+              remaining: inv.remaining,
+              dateStr: inv.dateStr,
+              notes: (inv.notes || '').slice(0, 500),
+              ownerId,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          )
+        );
+      });
+      transactions.slice(0, 60).forEach((t) => {
+        ops.push((b) =>
+          b.set(
+            doc(db, 'users', ownerId, 'transactions', t.id),
+            {
+              type: t.type,
+              category: t.category.slice(0, 80),
+              amount: Math.max(0.01, t.amount),
+              description: (t.description || '').slice(0, 300),
+              dateStr: t.dateStr,
+              ...(t.referenceId ? { referenceId: t.referenceId.slice(0, 128) } : {}),
+              ownerId,
+              createdAt: serverTimestamp(),
+            },
+            { merge: true }
+          )
+        );
+      });
+      ops.push((b) =>
+        b.set(
+          doc(db, 'users', ownerId, 'settings', 'main'),
+          {
+            ...theme,
+            ownerId,
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        )
+      );
+
+      // Commit in safe chunks (Firestore max 500 ops per batch)
+      for (let i = 0; i < ops.length; i += 400) {
+        const chunkBatch = writeBatch(db);
+        ops.slice(i, i + 400).forEach((fn) => fn(chunkBatch));
+        await chunkBatch.commit();
+      }
+      setLastSavedAt(new Date().toISOString());
+      if (!silent) {
+        void triggerAlert('تم حفظ ومزامنة البيانات', 'تم حفظ كل التعديلات محلياً وعلى السحابة تلقائياً.', 'income', false);
+      }
     } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, `users/${ownerId}/batch-seed`);
+      handleFirestoreError(error, OperationType.WRITE, `users/${ownerId}/batch-sync`);
     } finally {
       setSyncBusy(false);
     }
-  }, [categories, products, rawCustomers, employees, transactions, theme, triggerAlert]);
+  }, [
+    categories,
+    products,
+    rawCustomers,
+    employees,
+    deliveryZones,
+    couriers,
+    attendance,
+    advances,
+    invoices,
+    transactions,
+    theme,
+    triggerAlert,
+  ]);
+
+  // Automatic cloud upload once per authenticated session (no manual "رفع البيانات" click needed!)
+  useEffect(() => {
+    if (!authReady || !uid) {
+      autoSyncedUidRef.current = null;
+      return;
+    }
+    if (autoSyncedUidRef.current === uid) return;
+    autoSyncedUidRef.current = uid;
+    void uploadLocalToCloud(true);
+  }, [authReady, uid, uploadLocalToCloud]);
+
+  // Fixed Top-Bar "حفظ" button — immediately saves everything locally & syncs to cloud if signed in
+  const saveAllNow = useCallback(async () => {
+    try {
+      const payload: PersistedState = {
+        categories,
+        products,
+        customers: rawCustomers,
+        invoices,
+        transactions,
+        employees,
+        attendance,
+        advances,
+        alerts: alerts.slice(0, 50),
+        deliveryZones,
+        couriers,
+        theme,
+        nextInvoiceSeq,
+      };
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // Ignore quota errors
+    }
+
+    if (themeSaveTimerRef.current) {
+      clearTimeout(themeSaveTimerRef.current);
+      themeSaveTimerRef.current = null;
+    }
+
+    if (auth.currentUser?.uid) {
+      await uploadLocalToCloud(true);
+    }
+    setLastSavedAt(new Date().toISOString());
+  }, [
+    categories,
+    products,
+    rawCustomers,
+    invoices,
+    transactions,
+    employees,
+    attendance,
+    advances,
+    alerts,
+    deliveryZones,
+    couriers,
+    theme,
+    nextInvoiceSeq,
+    uploadLocalToCloud,
+  ]);
 
   // --- Categories ---
   const addCategory = useCallback(async (name: string) => {
@@ -998,6 +1363,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         items: payload.items.slice(0, 50),
         subtotal: payload.subtotal,
         discount: payload.discount,
+        hasDelivery: Boolean(payload.hasDelivery),
+        deliveryZoneId: payload.deliveryZoneId || '',
+        deliveryZoneName: payload.deliveryZoneName || '',
+        deliveryFee: payload.hasDelivery ? Math.max(0, Number(payload.deliveryFee) || 0) : 0,
+        courierId: payload.courierId || '',
+        courierName: payload.courierName || '',
+        courierPhone: payload.courierPhone || '',
         total: payload.total,
         paid: payload.paid,
         remaining: payload.remaining,
@@ -1024,6 +1396,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             items: invoiceRecord.items,
             subtotal: invoiceRecord.subtotal,
             discount: invoiceRecord.discount,
+            hasDelivery: Boolean(invoiceRecord.hasDelivery),
+            ...(invoiceRecord.deliveryZoneId ? { deliveryZoneId: invoiceRecord.deliveryZoneId.slice(0, 128) } : {}),
+            ...(invoiceRecord.deliveryZoneName ? { deliveryZoneName: invoiceRecord.deliveryZoneName.slice(0, 120) } : {}),
+            deliveryFee: invoiceRecord.deliveryFee || 0,
+            ...(invoiceRecord.courierId ? { courierId: invoiceRecord.courierId.slice(0, 128) } : {}),
+            ...(invoiceRecord.courierName ? { courierName: invoiceRecord.courierName.slice(0, 120) } : {}),
+            ...(invoiceRecord.courierPhone ? { courierPhone: invoiceRecord.courierPhone.slice(0, 40) } : {}),
             total: invoiceRecord.total,
             paid: invoiceRecord.paid,
             remaining: invoiceRecord.remaining,
@@ -1043,7 +1422,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           type: 'income',
           category: 'مبيعات فاتورة',
           amount: payload.paid,
-          description: `فاتورة رقم ${payload.invoiceNumber} - ${cleanName}`,
+          description: `فاتورة رقم ${payload.invoiceNumber} - ${cleanName}${
+            invoiceRecord.hasDelivery && invoiceRecord.deliveryZoneName
+              ? ` (توصيل: ${invoiceRecord.deliveryZoneName})`
+              : ''
+          }`,
           dateStr: payload.dateStr,
         });
       } else {
@@ -1058,6 +1441,127 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     },
     [rawCustomers, addTransaction, triggerAlert]
   );
+
+  // --- Delivery Zones & Couriers ---
+  const addDeliveryZone = useCallback(async (z: Omit<DeliveryZone, 'id'>) => {
+    const clean = z.name.trim().slice(0, 120);
+    if (!clean) return;
+    const id = generateId('zone');
+    const nowIso = new Date().toISOString();
+    const record: DeliveryZone = {
+      id,
+      name: clean,
+      price: Math.max(0, Number(z.price) || 0),
+      notes: (z.notes || '').trim().slice(0, 300),
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    setDeliveryZones((prev) => [...prev, record]);
+    const ownerId = auth.currentUser?.uid;
+    if (ownerId) {
+      try {
+        await setDoc(doc(db, 'users', ownerId, 'deliveryZones', id), {
+          name: record.name,
+          price: record.price,
+          ...(record.notes ? { notes: record.notes } : {}),
+          ownerId,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, `users/${ownerId}/deliveryZones/${id}`);
+      }
+    }
+  }, []);
+
+  const updateDeliveryZone = useCallback(async (id: string, z: Partial<Omit<DeliveryZone, 'id'>>) => {
+    setDeliveryZones((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, ...z, updatedAt: new Date().toISOString() } : item))
+    );
+    const ownerId = auth.currentUser?.uid;
+    if (ownerId) {
+      try {
+        await updateDoc(doc(db, 'users', ownerId, 'deliveryZones', id), {
+          ...z,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, `users/${ownerId}/deliveryZones/${id}`);
+      }
+    }
+  }, []);
+
+  const deleteDeliveryZone = useCallback(async (id: string) => {
+    setDeliveryZones((prev) => prev.filter((item) => item.id !== id));
+    const ownerId = auth.currentUser?.uid;
+    if (ownerId) {
+      try {
+        await deleteDoc(doc(db, 'users', ownerId, 'deliveryZones', id));
+      } catch (error) {
+        handleFirestoreError(error, OperationType.DELETE, `users/${ownerId}/deliveryZones/${id}`);
+      }
+    }
+  }, []);
+
+  const addCourier = useCallback(async (c: Omit<Courier, 'id'>) => {
+    const clean = c.name.trim().slice(0, 120);
+    if (!clean) return;
+    const id = generateId('cour');
+    const nowIso = new Date().toISOString();
+    const record: Courier = {
+      id,
+      name: clean,
+      phone: (c.phone || '').trim().slice(0, 40),
+      notes: (c.notes || '').trim().slice(0, 300),
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    setCouriers((prev) => [...prev, record]);
+    const ownerId = auth.currentUser?.uid;
+    if (ownerId) {
+      try {
+        await setDoc(doc(db, 'users', ownerId, 'couriers', id), {
+          name: record.name,
+          phone: record.phone,
+          ...(record.notes ? { notes: record.notes } : {}),
+          ownerId,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, `users/${ownerId}/couriers/${id}`);
+      }
+    }
+  }, []);
+
+  const updateCourier = useCallback(async (id: string, c: Partial<Omit<Courier, 'id'>>) => {
+    setCouriers((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, ...c, updatedAt: new Date().toISOString() } : item))
+    );
+    const ownerId = auth.currentUser?.uid;
+    if (ownerId) {
+      try {
+        await updateDoc(doc(db, 'users', ownerId, 'couriers', id), {
+          ...c,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, `users/${ownerId}/couriers/${id}`);
+      }
+    }
+  }, []);
+
+  const deleteCourier = useCallback(async (id: string) => {
+    setCouriers((prev) => prev.filter((item) => item.id !== id));
+    const ownerId = auth.currentUser?.uid;
+    if (ownerId) {
+      try {
+        await deleteDoc(doc(db, 'users', ownerId, 'couriers', id));
+      } catch (error) {
+        handleFirestoreError(error, OperationType.DELETE, `users/${ownerId}/couriers/${id}`);
+      }
+    }
+  }, []);
 
   // --- Employees ---
   const addEmployee = useCallback(async (e: Omit<Employee, 'id'>) => {
@@ -1117,10 +1621,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   // --- Attendance ---
   const recordCheckIn = useCallback(
-    async (employeeId: string, customTime?: string, dateStr?: string, notes?: string) => {
+    async (employeeId: string, customTime?: string, dateStr?: string, notes?: string): Promise<boolean> => {
       const emp = employees.find((e) => e.id === employeeId);
-      if (!emp) return;
+      if (!emp) return false;
       const dStr = dateStr || getLocalDateStr();
+      if (isFriday(dStr)) {
+        void triggerAlert(
+          'يوم الجمعة إجازة رسمية',
+          'لا يتم تسجيل حضور أو انصراف أو خصومات يوم الجمعة.',
+          'attendance',
+          false
+        );
+        return false;
+      }
       const time = customTime || getCurrentTimeHHMM();
       const lateMinutes = calculateLateMinutes(emp.shiftStart, time);
       const halfDayPenalty = isHalfDayPenalty(lateMinutes);
@@ -1173,6 +1686,90 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         `${emp.name} حضر الساعة ${time}${lateMinutes > 0 ? ` (تأخير ${lateMinutes} دقيقة)` : ' في الموعد'}`,
         'attendance'
       );
+      return true;
+    },
+    [employees, triggerAlert]
+  );
+
+  const recordHistoricalAttendance = useCallback(
+    async (payload: {
+      employeeId: string;
+      dateStr: string;
+      status: 'present' | 'late' | 'absent';
+      checkIn?: string;
+      checkOut?: string;
+      notes?: string;
+    }): Promise<boolean> => {
+      const emp = employees.find((e) => e.id === payload.employeeId);
+      if (!emp || !payload.dateStr) return false;
+      if (isFriday(payload.dateStr)) {
+        void triggerAlert(
+          'يوم الجمعة إجازة رسمية',
+          'تم إغلاق يوم الجمعة كإجازة ولا يمكن تسجيل تأخير أو غياب فيه.',
+          'attendance',
+          false
+        );
+        return false;
+      }
+
+      const checkIn = payload.status === 'absent' ? '' : (payload.checkIn || emp.shiftStart);
+      const checkOut = payload.status === 'absent' ? '' : (payload.checkOut || '');
+      const lateMinutes =
+        payload.status === 'absent' ? 0 : calculateLateMinutes(emp.shiftStart, checkIn);
+      const halfDayPenalty = payload.status !== 'absent' && isHalfDayPenalty(lateMinutes);
+      const nextStatus: 'present' | 'late' | 'absent' =
+        payload.status === 'absent' ? 'absent' : lateMinutes > 0 || payload.status === 'late' ? 'late' : 'present';
+
+      const id = generateId('att');
+      const nowIso = new Date().toISOString();
+      const record: AttendanceRecord = {
+        id,
+        employeeId: emp.id,
+        employeeName: emp.name,
+        dateStr: payload.dateStr,
+        checkIn,
+        checkOut,
+        lateMinutes,
+        halfDayPenalty,
+        status: nextStatus,
+        notes: (payload.notes || (nextStatus === 'absent' ? 'توثيق غياب من أول الشهر' : halfDayPenalty ? 'توثيق تأخير ساعتين فأكثر — خصم نصف يوم' : 'توثيق سجل من أول الشهر')).slice(0, 300),
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+
+      setAttendance((prev) =>
+        [record, ...prev].sort((a, b) => (b.dateStr || '').localeCompare(a.dateStr || ''))
+      );
+
+      const ownerId = auth.currentUser?.uid;
+      if (ownerId) {
+        try {
+          await setDoc(doc(db, 'users', ownerId, 'attendance', id), {
+            employeeId: record.employeeId,
+            employeeName: record.employeeName.slice(0, 150),
+            dateStr: record.dateStr,
+            checkIn: record.checkIn,
+            checkOut: record.checkOut,
+            lateMinutes: record.lateMinutes,
+            halfDayPenalty: record.halfDayPenalty,
+            status: record.status,
+            notes: record.notes || '',
+            ownerId,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } catch (error) {
+          handleFirestoreError(error, OperationType.CREATE, `users/${ownerId}/attendance/${id}`);
+        }
+      }
+
+      await triggerAlert(
+        nextStatus === 'absent' ? 'توثيق غياب موظف' : halfDayPenalty ? 'توثيق تأخير (نصف يوم)' : 'توثيق سجل حضور',
+        `${emp.name} — بتاريخ ${payload.dateStr}`,
+        'attendance',
+        true
+      );
+      return true;
     },
     [employees, triggerAlert]
   );
@@ -1278,9 +1875,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  // --- Advances (auto-creates cashflow expense + deducts from payroll) ---
+  // --- Advances (auto-creates cashflow expense when live + deducts from payroll) ---
   const addAdvance = useCallback(
-    async (payload: { employeeId: string; amount: number; reason: string; dateStr?: string }) => {
+    async (payload: {
+      employeeId: string;
+      amount: number;
+      reason: string;
+      dateStr?: string;
+      recordCashflow?: boolean;
+    }) => {
       const emp = employees.find((e) => e.id === payload.employeeId);
       if (!emp) return;
       const amount = Math.max(0, Number(payload.amount) || 0);
@@ -1289,6 +1892,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const mKey = dStr.slice(0, 7);
       const id = generateId('adv');
       const nowIso = new Date().toISOString();
+      const shouldLogCashflow = payload.recordCashflow !== false;
 
       const record: SalaryAdvance = {
         id,
@@ -1300,21 +1904,26 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         reason: payload.reason.trim().slice(0, 300),
         createdAt: nowIso,
       };
-      setAdvances((prev) => [record, ...prev]);
+      setAdvances((prev) =>
+        [record, ...prev].sort((a, b) => (b.dateStr || '').localeCompare(a.dateStr || ''))
+      );
 
-      // Record cash outflow from safe automatically
       const txId = generateId('tx');
-      const txRecord: Transaction = {
-        id: txId,
-        type: 'expense',
-        category: 'سلفة موظف',
-        amount,
-        description: `سلفة للموظف ${emp.name}${record.reason ? ` - ${record.reason}` : ''}`,
-        dateStr: dStr,
-        referenceId: id,
-        createdAt: nowIso,
-      };
-      setTransactions((prev) => [txRecord, ...prev]);
+      const txRecord: Transaction | null = shouldLogCashflow
+        ? {
+            id: txId,
+            type: 'expense',
+            category: 'سلفة موظف',
+            amount,
+            description: `سلفة للموظف ${emp.name}${record.reason ? ` - ${record.reason}` : ''}`,
+            dateStr: dStr,
+            referenceId: id,
+            createdAt: nowIso,
+          }
+        : null;
+      if (txRecord) {
+        setTransactions((prev) => [txRecord, ...prev]);
+      }
 
       const ownerId = auth.currentUser?.uid;
       if (ownerId) {
@@ -1329,24 +1938,26 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             ownerId,
             createdAt: serverTimestamp(),
           });
-          await setDoc(doc(db, 'users', ownerId, 'transactions', txId), {
-            type: 'expense',
-            category: 'سلفة موظف',
-            amount,
-            description: txRecord.description.slice(0, 300),
-            dateStr: dStr,
-            referenceId: id,
-            ownerId,
-            createdAt: serverTimestamp(),
-          });
+          if (txRecord) {
+            await setDoc(doc(db, 'users', ownerId, 'transactions', txId), {
+              type: 'expense',
+              category: 'سلفة موظف',
+              amount,
+              description: txRecord.description.slice(0, 300),
+              dateStr: dStr,
+              referenceId: id,
+              ownerId,
+              createdAt: serverTimestamp(),
+            });
+          }
         } catch (error) {
           handleFirestoreError(error, OperationType.CREATE, `users/${ownerId}/advances/${id}`);
         }
       }
 
       await triggerAlert(
-        'صرف سلفة موظف',
-        `تم صرف سلفة ${amount} ج.م للموظف ${emp.name} (تُخصم تلقائياً من الراتب)`,
+        shouldLogCashflow ? 'صرف سلفة موظف' : 'توثيق سلفة سابقة',
+        `سلفة ${amount} ج.م للموظف ${emp.name} بتاريخ ${dStr} (تُخصم تلقائياً من الراتب)`,
         'advance'
       );
     },
@@ -1445,9 +2056,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     authReady,
     cloudSynced,
     syncBusy,
+    lastSavedAt,
     signInCloud,
     signOutCloud,
     uploadLocalToCloud,
+    saveAllNow,
     now,
     todayStr,
     monthKey,
@@ -1460,6 +2073,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     attendance,
     advances,
     alerts,
+    deliveryZones,
+    couriers,
     theme,
     nextInvoiceNumber,
     activeBanner,
@@ -1481,11 +2096,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     saveInvoice,
     addTransaction,
     deleteTransaction,
+    addDeliveryZone,
+    updateDeliveryZone,
+    deleteDeliveryZone,
+    addCourier,
+    updateCourier,
+    deleteCourier,
     addEmployee,
     updateEmployee,
     deleteEmployee,
     recordCheckIn,
     recordCheckOut,
+    recordHistoricalAttendance,
     updateAttendanceRecord,
     deleteAttendanceRecord,
     addAdvance,
@@ -1495,6 +2117,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     toggleDarkMode,
     resetTheme,
     triggerAlert,
+    markAlertSeen,
+    markAllAlertsSeen,
+    unseenAlertsCount,
   };
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;

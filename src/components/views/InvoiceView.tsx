@@ -1,9 +1,14 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {
+  FilePlus2,
   FileText,
   History,
+  MessageCircle,
   Plus,
+  Printer,
+  Save,
   Trash2,
+  Truck,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import type { CustomerType, InvoiceItem, Product } from '../../types';
@@ -15,12 +20,7 @@ import {
   getCurrentTimeHHMM,
 } from '../../utils/calculations';
 import { shareInvoiceOnWhatsApp } from '../../utils/invoiceShare';
-import type { InvoiceToolbarActions } from '../TopBar';
 import { InvoicePrintable } from './InvoicePrintable';
-
-interface InvoiceViewProps {
-  registerToolbarActions: (actions: InvoiceToolbarActions | null) => void;
-}
 
 function makeBlankItem(): InvoiceItem {
   return {
@@ -33,11 +33,13 @@ function makeBlankItem(): InvoiceItem {
   };
 }
 
-export const InvoiceView: React.FC<InvoiceViewProps> = ({ registerToolbarActions }) => {
+export const InvoiceView: React.FC = () => {
   const {
     products,
     customers,
     invoices,
+    deliveryZones,
+    couriers,
     theme,
     todayStr,
     nextInvoiceNumber,
@@ -57,6 +59,11 @@ export const InvoiceView: React.FC<InvoiceViewProps> = ({ registerToolbarActions
   const [sellerName, setSellerName] = useState('كريم');
   const [items, setItems] = useState<InvoiceItem[]>([makeBlankItem()]);
   const [discount, setDiscount] = useState<number>(0);
+  const [hasDelivery, setHasDelivery] = useState(false);
+  const [deliveryZoneId, setDeliveryZoneId] = useState('');
+  const [deliveryZoneName, setDeliveryZoneName] = useState('');
+  const [deliveryFee, setDeliveryFee] = useState<number>(0);
+  const [courierId, setCourierId] = useState('');
   const [paidInput, setPaidInput] = useState<string>('');
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
@@ -64,15 +71,23 @@ export const InvoiceView: React.FC<InvoiceViewProps> = ({ registerToolbarActions
   const [showHistory, setShowHistory] = useState(false);
   const [savedNotice, setSavedNotice] = useState('');
 
+  const selectedCourier = useMemo(
+    () => couriers.find((c) => c.id === courierId),
+    [couriers, courierId]
+  );
+
+  const effectiveDeliveryFee = hasDelivery ? Math.max(0, Number(deliveryFee) || 0) : 0;
+
   const totals = useMemo(() => {
     const sub = items.reduce(
       (sum, it) => sum + Math.max(0, Number(it.unitPrice) || 0) * Math.max(0, Number(it.quantity) || 0),
       0
     );
-    const totalAfterDisc = Math.max(0, sub - Math.max(0, Number(discount) || 0));
+    const totalAfterDisc =
+      Math.max(0, sub - Math.max(0, Number(discount) || 0)) + effectiveDeliveryFee;
     const effectivePaid = paidInput === '' ? totalAfterDisc : Number(paidInput) || 0;
-    return calculateInvoiceTotals(items, discount, effectivePaid);
-  }, [items, discount, paidInput]);
+    return calculateInvoiceTotals(items, discount, effectivePaid, effectiveDeliveryFee);
+  }, [items, discount, paidInput, effectiveDeliveryFee]);
 
   const effectivePaidNumber = paidInput === '' ? totals.total : Math.max(0, Number(paidInput) || 0);
 
@@ -162,6 +177,18 @@ export const InvoiceView: React.FC<InvoiceViewProps> = ({ registerToolbarActions
     );
   };
 
+  const handleSelectDeliveryZone = (zoneId: string) => {
+    setDeliveryZoneId(zoneId);
+    const zone = deliveryZones.find((z) => z.id === zoneId);
+    if (zone) {
+      setDeliveryZoneName(zone.name);
+      setDeliveryFee(zone.price);
+    } else {
+      setDeliveryZoneName('');
+      setDeliveryFee(0);
+    }
+  };
+
   const handleNewInvoice = useCallback(() => {
     setInvoiceNumber(nextInvoiceNumber);
     setDateStr(todayStr);
@@ -172,6 +199,11 @@ export const InvoiceView: React.FC<InvoiceViewProps> = ({ registerToolbarActions
     setCustomerType('retail');
     setItems([makeBlankItem()]);
     setDiscount(0);
+    setHasDelivery(false);
+    setDeliveryZoneId('');
+    setDeliveryZoneName('');
+    setDeliveryFee(0);
+    setCourierId('');
     setPaidInput('');
     setNotes('');
     setSavedNotice('');
@@ -202,6 +234,13 @@ export const InvoiceView: React.FC<InvoiceViewProps> = ({ registerToolbarActions
         items: normalized,
         subtotal: totals.subtotal,
         discount: totals.discount,
+        hasDelivery,
+        deliveryZoneId: hasDelivery ? deliveryZoneId || undefined : undefined,
+        deliveryZoneName: hasDelivery ? deliveryZoneName.trim() || undefined : undefined,
+        deliveryFee: effectiveDeliveryFee,
+        courierId: hasDelivery && selectedCourier ? selectedCourier.id : undefined,
+        courierName: hasDelivery && selectedCourier ? selectedCourier.name : undefined,
+        courierPhone: hasDelivery && selectedCourier ? selectedCourier.phone : undefined,
         total: totals.total,
         paid: effectivePaidNumber,
         remaining: totals.remaining,
@@ -222,6 +261,11 @@ export const InvoiceView: React.FC<InvoiceViewProps> = ({ registerToolbarActions
     customerAddress,
     customerType,
     sellerName,
+    hasDelivery,
+    deliveryZoneId,
+    deliveryZoneName,
+    effectiveDeliveryFee,
+    selectedCourier,
     totals,
     effectivePaidNumber,
     dateStr,
@@ -253,19 +297,6 @@ export const InvoiceView: React.FC<InvoiceViewProps> = ({ registerToolbarActions
     window.print();
   }, []);
 
-  // Expose the 4 invoice actions cleanly to the Top Bar
-  useEffect(() => {
-    registerToolbarActions({
-      onSave: () => void handleSave(),
-      onNew: handleNewInvoice,
-      onWhatsApp: () => void handleWhatsApp(),
-      onPrint: handlePrint,
-      saving,
-      sharing,
-    });
-    return () => registerToolbarActions(null);
-  }, [registerToolbarActions, handleSave, handleNewInvoice, handleWhatsApp, handlePrint, saving, sharing]);
-
   const loadPastInvoice = (invId: string) => {
     const inv = invoices.find((x) => x.id === invId);
     if (!inv) return;
@@ -279,6 +310,11 @@ export const InvoiceView: React.FC<InvoiceViewProps> = ({ registerToolbarActions
     setSellerName(inv.sellerName);
     setItems(inv.items.map((it) => ({ ...it })));
     setDiscount(inv.discount);
+    setHasDelivery(Boolean(inv.hasDelivery));
+    setDeliveryZoneId(inv.deliveryZoneId || '');
+    setDeliveryZoneName(inv.deliveryZoneName || '');
+    setDeliveryFee(Number(inv.deliveryFee) || 0);
+    setCourierId(inv.courierId || '');
     setPaidInput(String(inv.paid));
     setNotes(inv.notes || '');
     setShowHistory(false);
@@ -656,6 +692,110 @@ export const InvoiceView: React.FC<InvoiceViewProps> = ({ registerToolbarActions
             </div>
           </div>
 
+          {/* Delivery & Courier Section */}
+          <div className="kp-app-surface rounded-2xl border border-slate-200 p-4 shadow-sm dark:border-slate-800">
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="inv-has-delivery"
+                className="flex cursor-pointer items-center gap-2.5 text-sm font-bold"
+              >
+                <input
+                  id="inv-has-delivery"
+                  type="checkbox"
+                  checked={hasDelivery}
+                  onChange={(e) => setHasDelivery(e.target.checked)}
+                  className="h-4 w-4 rounded border-slate-300 text-[#637EE7] focus:ring-[#637EE7]"
+                />
+                <Truck className="h-4 w-4 kp-icon-color" />
+                <span>إضافة توصيل للفاتورة</span>
+              </label>
+
+              {hasDelivery && effectiveDeliveryFee > 0 && (
+                <span className="kp-tabular text-xs font-extrabold text-emerald-700 dark:text-emerald-400">
+                  + {formatCurrency(effectiveDeliveryFee)}
+                </span>
+              )}
+            </div>
+
+            {hasDelivery && (
+              <div className="mt-3 grid grid-cols-1 gap-3 border-t border-slate-100 pt-3 sm:grid-cols-2 dark:border-slate-800">
+                <div>
+                  <label
+                    htmlFor="inv-delivery-zone"
+                    className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-400"
+                  >
+                    منطقة التوصيل
+                  </label>
+                  <select
+                    id="inv-delivery-zone"
+                    value={deliveryZoneId}
+                    onChange={(e) => handleSelectDeliveryZone(e.target.value)}
+                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                  >
+                    <option value="">— اختر المنطقة —</option>
+                    {deliveryZones.map((z) => (
+                      <option key={z.id} value={z.id}>
+                        {z.name} ({z.price} ج.م)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="inv-delivery-fee"
+                    className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-400"
+                  >
+                    سعر التوصيل (ج.م)
+                  </label>
+                  <input
+                    id="inv-delivery-fee"
+                    type="number"
+                    min="0"
+                    step="0.5"
+                    value={deliveryFee}
+                    onChange={(e) => setDeliveryFee(Math.max(0, Number(e.target.value) || 0))}
+                    className="kp-tabular w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-bold text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label
+                    htmlFor="inv-courier"
+                    className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-400"
+                  >
+                    المندوب المستلم للأوردر
+                  </label>
+                  <select
+                    id="inv-courier"
+                    value={courierId}
+                    onChange={(e) => setCourierId(e.target.value)}
+                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                  >
+                    <option value="">— اختر المندوب —</option>
+                    {couriers.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}{c.phone ? ` — ${c.phone}` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {selectedCourier && (
+                  <div className="sm:col-span-2 rounded-xl bg-indigo-50/80 px-3 py-2 text-xs font-semibold text-indigo-900 dark:bg-indigo-950/40 dark:text-indigo-200">
+                    المندوب المحدد: <strong>{selectedCourier.name}</strong>
+                    {selectedCourier.phone && (
+                      <span className="kp-tabular mr-2" dir="ltr">
+                        ({selectedCourier.phone})
+                      </span>
+                    )}
+                    — سيُضاف الأوردر تلقائياً إلى تقرير المندوب لهذا الشهر.
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
           {/* Totals & Payment */}
           <div className="kp-app-surface rounded-2xl border border-slate-200 p-4 shadow-sm dark:border-slate-800">
             <h3 className="mb-3 text-sm font-bold">إجمالي الحساب والسداد</h3>
@@ -748,11 +888,69 @@ export const InvoiceView: React.FC<InvoiceViewProps> = ({ registerToolbarActions
             items={items}
             subtotal={totals.subtotal}
             discount={totals.discount}
+            hasDelivery={hasDelivery}
+            deliveryZoneName={deliveryZoneName}
+            deliveryFee={effectiveDeliveryFee}
+            courierName={selectedCourier?.name}
+            courierPhone={selectedCourier?.phone}
             total={totals.total}
             paid={effectivePaidNumber}
             remaining={totals.remaining}
             notes={notes}
           />
+        </div>
+      </div>
+
+      {/* Bottom Action Bar — placed below the invoice after finishing */}
+      <div className="no-print kp-app-surface rounded-2xl border border-slate-200 p-4 shadow-sm dark:border-slate-800">
+        <div className="mb-2 flex items-center justify-between px-1">
+          <span className="text-xs font-bold text-slate-600 dark:text-slate-300">
+            بعد إنهاء الفاتورة
+          </span>
+          <span className="kp-tabular text-xs font-extrabold text-slate-900 dark:text-white">
+            الإجمالي: {formatCurrency(totals.total)}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center sm:gap-2.5">
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => void handleSave()}
+            className="inline-flex min-h-[46px] flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-xl px-4 py-2 text-xs font-extrabold text-white shadow-sm transition hover:opacity-90 disabled:opacity-60 sm:flex-none sm:px-6 sm:text-sm"
+            style={{ backgroundColor: theme.accentColor }}
+          >
+            <Save className="h-4 w-4" />
+            <span>{saving ? 'جاري الحفظ...' : 'حفظ الفاتورة'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleNewInvoice}
+            className="inline-flex min-h-[46px] flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-bold text-slate-800 transition hover:bg-slate-50 sm:flex-none sm:text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
+          >
+            <FilePlus2 className="h-4 w-4" />
+            <span>فاتورة جديدة</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={sharing}
+            onClick={() => void handleWhatsApp()}
+            className="inline-flex min-h-[46px] flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-emerald-600 px-4 py-2 text-xs font-extrabold text-white transition hover:bg-emerald-700 disabled:opacity-60 sm:flex-none sm:text-sm"
+          >
+            <MessageCircle className="h-4 w-4" />
+            <span>{sharing ? 'جاري التجهيز...' : 'نسخ وإرسال واتساب'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handlePrint}
+            className="inline-flex min-h-[46px] flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-bold text-slate-800 transition hover:bg-slate-50 sm:flex-none sm:text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
+          >
+            <Printer className="h-4 w-4" />
+            <span>طباعة A4</span>
+          </button>
         </div>
       </div>
     </div>
