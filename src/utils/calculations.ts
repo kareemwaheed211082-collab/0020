@@ -1,0 +1,296 @@
+import type {
+  AttendanceRecord,
+  Customer,
+  CustomerType,
+  Employee,
+  InvoiceItem,
+  NumberedCustomer,
+  Product,
+  SalaryAdvance,
+  Transaction,
+} from '../types';
+
+export const ATTENDANCE_PASSWORD_HASH =
+  '665c7569461d56f24200cfa770bf4c6b5a6782bdb02db9f63d1f866fed5a66d8';
+
+export const LATE_PENALTY_THRESHOLD_MINUTES = 120; // 2 hours = half day deduction
+export const DAYS_PER_PAY_MONTH = 30;
+export const PAYDAY_OF_MONTH = 5;
+
+export function getLocalDateStr(date: Date = new Date()): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function getMonthKey(date: Date = new Date()): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  return `${y}-${m}`;
+}
+
+export function getCurrentTimeHHMM(date: Date = new Date()): string {
+  const h = String(date.getHours()).padStart(2, '0');
+  const m = String(date.getMinutes()).padStart(2, '0');
+  return `${h}:${m}`;
+}
+
+export function parseTimeToMinutes(hhmm: string): number {
+  const match = /^(\d{2}):(\d{2})$/.exec(hhmm.trim());
+  if (!match) return 0;
+  const hours = Number(match[1]);
+  const minutes = Number(match[2]);
+  return hours * 60 + minutes;
+}
+
+export function calculateShiftHours(shiftStart: string, shiftEnd: string): number {
+  const start = parseTimeToMinutes(shiftStart);
+  let end = parseTimeToMinutes(shiftEnd);
+  if (end <= start) {
+    end += 24 * 60;
+  }
+  const diffHours = (end - start) / 60;
+  return diffHours > 0 ? Math.round(diffHours * 100) / 100 : 8;
+}
+
+export function calculateEmployeeRates(
+  monthlySalary: number,
+  workHoursPerDay: number
+): { dailyRate: number; hourlyRate: number } {
+  const safeSalary = Math.max(0, Number(monthlySalary) || 0);
+  const safeHours = Math.max(1, Number(workHoursPerDay) || 8);
+  const dailyRate = Math.round((safeSalary / DAYS_PER_PAY_MONTH) * 100) / 100;
+  const hourlyRate = Math.round((dailyRate / safeHours) * 100) / 100;
+  return { dailyRate, hourlyRate };
+}
+
+export function calculateLateMinutes(shiftStart: string, checkIn: string): number {
+  if (!checkIn || !shiftStart) return 0;
+  const startMins = parseTimeToMinutes(shiftStart);
+  const inMins = parseTimeToMinutes(checkIn);
+  return Math.max(0, inMins - startMins);
+}
+
+export function isHalfDayPenalty(lateMinutes: number): boolean {
+  return lateMinutes >= LATE_PENALTY_THRESHOLD_MINUTES;
+}
+
+export interface EmployeePayrollSummary {
+  dailyRate: number;
+  hourlyRate: number;
+  penaltyHalfDays: number;
+  penaltyAmount: number;
+  advancesTotal: number;
+  netSalary: number;
+  presentDays: number;
+  lateDays: number;
+  absentDays: number;
+}
+
+export function calculateEmployeePayroll(
+  employee: Employee,
+  attendance: AttendanceRecord[],
+  advances: SalaryAdvance[],
+  monthKey: string
+): EmployeePayrollSummary {
+  const { dailyRate, hourlyRate } = calculateEmployeeRates(
+    employee.monthlySalary,
+    employee.workHoursPerDay
+  );
+
+  const monthAttendance = attendance.filter(
+    (a) => a.employeeId === employee.id && a.dateStr.startsWith(monthKey)
+  );
+
+  let penaltyHalfDays = 0;
+  let presentDays = 0;
+  let lateDays = 0;
+  let absentDays = 0;
+
+  for (const rec of monthAttendance) {
+    if (rec.status === 'absent') {
+      absentDays += 1;
+    } else if (rec.status === 'late') {
+      lateDays += 1;
+      presentDays += 1;
+    } else {
+      presentDays += 1;
+    }
+    if (rec.halfDayPenalty) {
+      penaltyHalfDays += 1;
+    }
+  }
+
+  const penaltyAmount = Math.round(penaltyHalfDays * (dailyRate / 2) * 100) / 100;
+
+  const advancesTotal = Math.round(
+    advances
+      .filter((adv) => adv.employeeId === employee.id && adv.monthKey === monthKey)
+      .reduce((sum, adv) => sum + (Number(adv.amount) || 0), 0) * 100
+  ) / 100;
+
+  const netSalary = Math.max(
+    0,
+    Math.round((employee.monthlySalary - penaltyAmount - advancesTotal) * 100) / 100
+  );
+
+  return {
+    dailyRate,
+    hourlyRate,
+    penaltyHalfDays,
+    penaltyAmount,
+    advancesTotal,
+    netSalary,
+    presentDays,
+    lateDays,
+    absentDays,
+  };
+}
+
+export interface PaydayInfo {
+  dateStr: string;
+  formattedDate: string;
+  daysRemaining: number;
+  isPaydayToday: boolean;
+}
+
+export function getNextPaydayInfo(now: Date = new Date()): PaydayInfo {
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  let payday = new Date(today.getFullYear(), today.getMonth(), PAYDAY_OF_MONTH);
+  if (today.getDate() > PAYDAY_OF_MONTH) {
+    payday = new Date(today.getFullYear(), today.getMonth() + 1, PAYDAY_OF_MONTH);
+  }
+  const diffMs = payday.getTime() - today.getTime();
+  const daysRemaining = Math.round(diffMs / (1000 * 60 * 60 * 24));
+  const formattedDate = payday.toLocaleDateString('ar-EG', {
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  });
+  return {
+    dateStr: getLocalDateStr(payday),
+    formattedDate,
+    daysRemaining,
+    isPaydayToday: daysRemaining === 0,
+  };
+}
+
+export function sortAndNumberCustomers(customers: Customer[]): NumberedCustomer[] {
+  const sorted = [...customers].sort((a, b) =>
+    a.name.trim().localeCompare(b.name.trim(), 'ar', { sensitivity: 'base' })
+  );
+  return sorted.map((c, idx) => ({ ...c, orderNumber: idx + 1 }));
+}
+
+export function computeProductUnitPrice(
+  product: Product,
+  customerType: CustomerType,
+  widthCm?: number,
+  heightCm?: number
+): number {
+  const basePrice =
+    customerType === 'wholesale' ? product.wholesalePrice : product.retailPrice;
+
+  if (product.unitType === 'cm' && widthCm && heightCm && widthCm > 0 && heightCm > 0) {
+    // Base price is per square meter (100 x 100 cm) if user edits size relative to default
+    const defaultW = product.widthCm || 0;
+    const defaultH = product.heightCm || 0;
+    if (defaultW > 0 && defaultH > 0) {
+      const ratio = (widthCm * heightCm) / (defaultW * defaultH);
+      return Math.round(basePrice * ratio * 100) / 100;
+    }
+    const sqMeters = (widthCm * heightCm) / 10000;
+    return Math.round(basePrice * sqMeters * 100) / 100;
+  }
+
+  return Math.round(basePrice * 100) / 100;
+}
+
+export function calculateInvoiceTotals(
+  items: InvoiceItem[],
+  discount: number,
+  paid: number
+): { subtotal: number; discount: number; total: number; remaining: number } {
+  const subtotal =
+    Math.round(
+      items.reduce(
+        (sum, item) => sum + Math.max(0, Number(item.unitPrice) || 0) * Math.max(0, Number(item.quantity) || 0),
+        0
+      ) * 100
+    ) / 100;
+  const safeDiscount = Math.max(0, Math.min(subtotal, Number(discount) || 0));
+  const total = Math.round((subtotal - safeDiscount) * 100) / 100;
+  const safePaid = Math.max(0, Number(paid) || 0);
+  const remaining = Math.max(0, Math.round((total - safePaid) * 100) / 100);
+  return { subtotal, discount: safeDiscount, total, remaining };
+}
+
+export interface CashflowSummary {
+  income: number;
+  expense: number;
+  net: number;
+  count: number;
+}
+
+export function computeCashflowSummary(
+  transactions: Transaction[],
+  filterPrefix?: string
+): CashflowSummary {
+  const filtered = filterPrefix
+    ? transactions.filter((t) => t.dateStr.startsWith(filterPrefix))
+    : transactions;
+
+  let income = 0;
+  let expense = 0;
+
+  for (const t of filtered) {
+    const amt = Number(t.amount) || 0;
+    if (t.type === 'income') {
+      income += amt;
+    } else {
+      expense += amt;
+    }
+  }
+
+  income = Math.round(income * 100) / 100;
+  expense = Math.round(expense * 100) / 100;
+  const net = Math.round((income - expense) * 100) / 100;
+  return { income, expense, net, count: filtered.length };
+}
+
+export function formatCurrency(amount: number): string {
+  const safe = Number.isFinite(amount) ? amount : 0;
+  return `${safe.toLocaleString('en-US', {
+    minimumFractionDigits: safe % 1 === 0 ? 0 : 2,
+    maximumFractionDigits: 2,
+  })} ج.م`;
+}
+
+export function formatPhoneForWhatsApp(rawPhone: string): string {
+  const digits = rawPhone.replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('00')) return digits.slice(2);
+  if (digits.startsWith('0') && digits.length === 11) return `2${digits}`;
+  if (digits.startsWith('20')) return digits;
+  return digits;
+}
+
+export function generateId(prefix: string): string {
+  const rand = Math.random().toString(36).slice(2, 8);
+  return `${prefix}-${Date.now()}-${rand}`;
+}
+
+export async function sha256Hex(input: string): Promise<string> {
+  const enc = new TextEncoder().encode(input);
+  const hashBuffer = await crypto.subtle.digest('SHA-256', enc);
+  const hashArray = Array.from(new Uint8Array(hashBuffer));
+  return hashArray.map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export async function verifyAttendancePassword(input: string): Promise<boolean> {
+  const trimmed = input.trim();
+  if (!trimmed) return false;
+  const digest = await sha256Hex(trimmed);
+  return digest === ATTENDANCE_PASSWORD_HASH;
+}

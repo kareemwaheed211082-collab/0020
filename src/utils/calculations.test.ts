@@ -1,0 +1,179 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  calculateEmployeeRates,
+  calculateLateMinutes,
+  isHalfDayPenalty,
+  calculateEmployeePayroll,
+  getNextPaydayInfo,
+  sortAndNumberCustomers,
+  computeProductUnitPrice,
+  calculateInvoiceTotals,
+  computeCashflowSummary,
+  formatPhoneForWhatsApp,
+  verifyAttendancePassword,
+} from './calculations';
+import type { Customer, Employee, Product, Transaction } from '../types';
+
+test('employee daily and hourly rate auto-calculation', () => {
+  const rates = calculateEmployeeRates(6000, 10);
+  assert.equal(rates.dailyRate, 200);
+  assert.equal(rates.hourlyRate, 20);
+});
+
+test('late penalty boundary: 119 mins has no penalty, 120 mins triggers half-day deduction', () => {
+  assert.equal(calculateLateMinutes('09:00', '08:50'), 0);
+  assert.equal(calculateLateMinutes('09:00', '10:59'), 119);
+  assert.equal(isHalfDayPenalty(119), false);
+
+  assert.equal(calculateLateMinutes('09:00', '11:00'), 120);
+  assert.equal(isHalfDayPenalty(120), true);
+});
+
+test('payroll deducts half-day late penalty and salary advances automatically', () => {
+  const emp: Employee = {
+    id: 'e1',
+    name: 'أحمد حسن',
+    role: 'مصمم',
+    phone: '01000000000',
+    monthlySalary: 6000,
+    shiftStart: '09:00',
+    shiftEnd: '19:00',
+    workHoursPerDay: 10,
+  };
+  const summary = calculateEmployeePayroll(
+    emp,
+    [
+      {
+        id: 'a1',
+        employeeId: 'e1',
+        employeeName: 'أحمد حسن',
+        dateStr: '2026-12-10',
+        checkIn: '11:15',
+        checkOut: '19:00',
+        lateMinutes: 135,
+        halfDayPenalty: true,
+        status: 'late',
+      },
+      {
+        id: 'a2',
+        employeeId: 'e1',
+        employeeName: 'أحمد حسن',
+        dateStr: '2026-11-10', // previous month, must be ignored
+        checkIn: '12:00',
+        checkOut: '19:00',
+        lateMinutes: 180,
+        halfDayPenalty: true,
+        status: 'late',
+      },
+    ],
+    [
+      {
+        id: 'adv1',
+        employeeId: 'e1',
+        employeeName: 'أحمد حسن',
+        amount: 500,
+        dateStr: '2026-12-12',
+        monthKey: '2026-12',
+        reason: 'ظرف طارئ',
+      },
+    ],
+    '2026-12'
+  );
+  assert.equal(summary.dailyRate, 200);
+  assert.equal(summary.penaltyHalfDays, 1);
+  assert.equal(summary.penaltyAmount, 100);
+  assert.equal(summary.advancesTotal, 500);
+  assert.equal(summary.netSalary, 5400);
+});
+
+test('next payday is always the 5th of the month', () => {
+  const before = getNextPaydayInfo(new Date(2026, 11, 2));
+  assert.equal(before.dateStr, '2026-12-05');
+  assert.equal(before.daysRemaining, 3);
+  assert.equal(before.isPaydayToday, false);
+
+  const exact = getNextPaydayInfo(new Date(2026, 11, 5));
+  assert.equal(exact.dateStr, '2026-12-05');
+  assert.equal(exact.daysRemaining, 0);
+  assert.equal(exact.isPaydayToday, true);
+
+  const after = getNextPaydayInfo(new Date(2026, 11, 19));
+  assert.equal(after.dateStr, '2027-01-05');
+  assert.equal(after.daysRemaining, 17);
+});
+
+test('customers are sorted alphabetically in Arabic and numbered sequentially', () => {
+  const list: Customer[] = [
+    { id: '1', name: 'ياسر محمود', phone: '', address: '', type: 'retail', invoiceCount: 1, debt: 0, totalSpent: 100 },
+    { id: '2', name: 'أحمد علي', phone: '', address: '', type: 'wholesale', invoiceCount: 3, debt: 50, totalSpent: 900 },
+    { id: '3', name: 'خالد سمير', phone: '', address: '', type: 'retail', invoiceCount: 2, debt: 0, totalSpent: 300 },
+  ];
+  const numbered = sortAndNumberCustomers(list);
+  assert.equal(numbered[0].name, 'أحمد علي');
+  assert.equal(numbered[0].orderNumber, 1);
+  assert.equal(numbered[1].name, 'خالد سمير');
+  assert.equal(numbered[1].orderNumber, 2);
+  assert.equal(numbered[2].name, 'ياسر محمود');
+  assert.equal(numbered[2].orderNumber, 3);
+});
+
+test('product pricing scales by cm dimensions and respects retail vs wholesale', () => {
+  const tableau: Product = {
+    id: 'p1',
+    name: 'تابلوه خشب',
+    categoryId: 'c1',
+    unitType: 'cm',
+    widthCm: 50,
+    heightCm: 70,
+    retailPrice: 350,
+    wholesalePrice: 280,
+  };
+  assert.equal(computeProductUnitPrice(tableau, 'retail', 50, 70), 350);
+  assert.equal(computeProductUnitPrice(tableau, 'wholesale', 50, 70), 280);
+  // Double the area => double the price
+  assert.equal(computeProductUnitPrice(tableau, 'retail', 100, 70), 700);
+});
+
+test('invoice totals compute subtotal, discount, total, and remaining debt accurately', () => {
+  const totals = calculateInvoiceTotals(
+    [
+      { id: 'i1', name: 'تابلوه', unitPrice: 250, quantity: 2, total: 500 },
+      { id: 'i2', name: 'طباعة A4', unitPrice: 10, quantity: 20, total: 200 },
+    ],
+    50,
+    400
+  );
+  assert.equal(totals.subtotal, 700);
+  assert.equal(totals.discount, 50);
+  assert.equal(totals.total, 650);
+  assert.equal(totals.remaining, 250);
+});
+
+test('cashflow summary filters strictly by today date prefix', () => {
+  const txs: Transaction[] = [
+    { id: 't1', type: 'income', category: 'فاتورة', amount: 1200, description: '', dateStr: '2026-12-19' },
+    { id: 't2', type: 'expense', category: 'سلفة', amount: 300, description: '', dateStr: '2026-12-19' },
+    { id: 't3', type: 'income', category: 'فاتورة', amount: 5000, description: '', dateStr: '2026-12-18' },
+  ];
+  const today = computeCashflowSummary(txs, '2026-12-19');
+  assert.equal(today.income, 1200);
+  assert.equal(today.expense, 300);
+  assert.equal(today.net, 900);
+  assert.equal(today.count, 2);
+
+  const month = computeCashflowSummary(txs, '2026-12');
+  assert.equal(month.income, 6200);
+  assert.equal(month.net, 5900);
+});
+
+test('WhatsApp phone normalization handles Egyptian mobile numbers', () => {
+  assert.equal(formatPhoneForWhatsApp('01012345678'), '201012345678');
+  assert.equal(formatPhoneForWhatsApp('+20 11 9876 5432'), '201198765432');
+});
+
+test('attendance password verification checks SHA-256 hash accurately', async () => {
+  assert.equal(await verifyAttendancePassword('wrong-pass'), false);
+  assert.equal(await verifyAttendancePassword(''), false);
+  assert.equal(await verifyAttendancePassword('224266225855'), true);
+});

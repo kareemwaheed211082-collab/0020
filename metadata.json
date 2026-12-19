@@ -1,0 +1,6 @@
+{
+  "name": "مطبعة كريم - نظام الإدارة والحسابات",
+  "description": "نظام سحابي متكامل لإدارة حسابات مطبعة كريم، الفواتير، المنتجات بالمقاسات، العملاء، الموظفين والحضور والسلف، مع مظهر قابل للتخصيص وإشعارات فورية.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

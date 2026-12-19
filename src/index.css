@@ -1,0 +1,151 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --kp-accent: #637EE7;
+  --kp-bg: #F4F6FB;
+  --kp-surface: #FFFFFF;
+  --kp-text: #0F172A;
+  --kp-icon: #637EE7;
+  --kp-sidebar: #FFFFFF;
+  --kp-font-size: 15px;
+  --kp-text-align: right;
+  font-family: 'Cairo', system-ui, -apple-system, sans-serif;
+}
+
+.dark {
+  color-scheme: dark;
+}
+
+html,
+body {
+  background-color: var(--kp-bg);
+  color: var(--kp-text);
+  font-size: var(--kp-font-size);
+  font-family: 'Cairo', system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  margin: 0;
+  padding: 0;
+}
+
+.kp-tabular {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+}
+
+.kp-app-surface {
+  background-color: var(--kp-surface);
+  color: var(--kp-text);
+}
+
+.kp-app-bg {
+  background-color: var(--kp-bg);
+  color: var(--kp-text);
+}
+
+.kp-sidebar-surface {
+  background-color: var(--kp-sidebar);
+  color: var(--kp-text);
+}
+
+.kp-text-aligned {
+  text-align: var(--kp-text-align);
+}
+
+.kp-accent-bg {
+  background-color: var(--kp-accent);
+  color: #FFFFFF;
+}
+
+.kp-accent-text {
+  color: var(--kp-accent);
+}
+
+.kp-icon-color {
+  color: var(--kp-icon);
+}
+
+/* Smooth focus rings for accessibility */
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--kp-accent);
+  outline-offset: 2px;
+}
+
+/* Crisp custom scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.28);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.45);
+}
+
+/* Permanent A4 Print Configuration */
+@page {
+  size: A4 portrait;
+  margin: 8mm;
+}
+
+@media print {
+  html,
+  body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    width: 210mm !important;
+    min-height: 297mm !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only-full {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    box-shadow: none !important;
+    border: none !important;
+  }
+
+  #printable-invoice {
+    width: 100% !important;
+    max-width: none !important;
+    min-height: auto !important;
+    box-shadow: none !important;
+    border: none !important;
+    border-radius: 0 !important;
+    margin: 0 !important;
+    page-break-inside: avoid;
+  }
+}
+
+@keyframes kp-slide-in {
+  from {
+    opacity: 0;
+    transform: translateY(-14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.kp-alert-banner {
+  animation: kp-slide-in 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+}
