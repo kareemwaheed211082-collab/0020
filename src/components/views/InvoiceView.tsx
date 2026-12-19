@@ -70,11 +70,11 @@ export const InvoiceView: React.FC = () => {
   const [customerType, setCustomerType] = useState<CustomerType>('retail');
   const [sellerName, setSellerName] = useState('كريم');
   const [items, setItems] = useState<InvoiceItem[]>([makeBlankItem()]);
-  const [discount, setDiscount] = useState<number>(0);
+  const [discountInput, setDiscountInput] = useState<string>('');
   const [hasDelivery, setHasDelivery] = useState(false);
   const [deliveryZoneId, setDeliveryZoneId] = useState('');
   const [deliveryZoneName, setDeliveryZoneName] = useState('');
-  const [deliveryFee, setDeliveryFee] = useState<number>(0);
+  const [deliveryFeeInput, setDeliveryFeeInput] = useState<string>('');
   const [courierId, setCourierId] = useState('');
   const [paidInput, setPaidInput] = useState<string>('');
   const [notes, setNotes] = useState('');
@@ -102,7 +102,9 @@ export const InvoiceView: React.FC = () => {
     [couriers, courierId]
   );
 
-  const effectiveDeliveryFee = hasDelivery ? Math.max(0, Number(deliveryFee) || 0) : 0;
+  const discount = Math.max(0, Number(discountInput) || 0);
+  const deliveryFee = Math.max(0, Number(deliveryFeeInput) || 0);
+  const effectiveDeliveryFee = hasDelivery ? deliveryFee : 0;
 
   const totals = useMemo(() => {
     const sub = items.reduce(
@@ -110,7 +112,7 @@ export const InvoiceView: React.FC = () => {
       0
     );
     const totalAfterDisc =
-      Math.max(0, sub - Math.max(0, Number(discount) || 0)) + effectiveDeliveryFee;
+      Math.max(0, sub - discount) + effectiveDeliveryFee;
     const effectivePaid = paidInput === '' ? totalAfterDisc : Number(paidInput) || 0;
     return calculateInvoiceTotals(items, discount, effectivePaid, effectiveDeliveryFee);
   }, [items, discount, paidInput, effectiveDeliveryFee]);
@@ -208,10 +210,10 @@ export const InvoiceView: React.FC = () => {
     const zone = deliveryZones.find((z) => z.id === zoneId);
     if (zone) {
       setDeliveryZoneName(zone.name);
-      setDeliveryFee(zone.price);
+      setDeliveryFeeInput(zone.price > 0 ? String(zone.price) : '');
     } else {
       setDeliveryZoneName('');
-      setDeliveryFee(0);
+      setDeliveryFeeInput('');
     }
   };
 
@@ -224,11 +226,11 @@ export const InvoiceView: React.FC = () => {
     setCustomerAddress('');
     setCustomerType('retail');
     setItems([makeBlankItem()]);
-    setDiscount(0);
+    setDiscountInput('');
     setHasDelivery(false);
     setDeliveryZoneId('');
     setDeliveryZoneName('');
-    setDeliveryFee(0);
+    setDeliveryFeeInput('');
     setCourierId('');
     setPaidInput('');
     setNotes('');
@@ -236,19 +238,23 @@ export const InvoiceView: React.FC = () => {
   }, [nextInvoiceNumber, todayStr]);
 
   const handleSave = useCallback(async () => {
-    const validItems = items.filter((i) => i.name.trim().length > 0 && i.quantity > 0);
+    const validItems = items.filter((i) => i.name.trim().length > 0);
     if (validItems.length === 0) {
       void triggerAlert('تنبيه الفاتورة', 'يرجى إضافة صنف واحد على الأقل قبل حفظ الفاتورة.', 'expense', false);
       return;
     }
     setSaving(true);
     try {
-      const normalized = validItems.map((i) => ({
-        ...i,
-        unitPrice: Math.max(0, Number(i.unitPrice) || 0),
-        quantity: Math.max(1, Number(i.quantity) || 1),
-        total: Math.round((Number(i.unitPrice) || 0) * (Number(i.quantity) || 0) * 100) / 100,
-      }));
+      const normalized = validItems.map((i) => {
+        const qty = Math.max(1, Number(i.quantity) || 1);
+        const price = Math.max(0, Number(i.unitPrice) || 0);
+        return {
+          ...i,
+          unitPrice: price,
+          quantity: qty,
+          total: Math.round(price * qty * 100) / 100,
+        };
+      });
       const saved = await saveInvoice({
         invoiceNumber,
         customerId: selectedCustomerId || undefined,
@@ -273,10 +279,11 @@ export const InvoiceView: React.FC = () => {
         dateStr,
         notes,
       });
+      const dateSuffix = saved.dateStr !== todayStr ? ` بتاريخ ${saved.dateStr}` : '';
       setSavedNotice(
         saved.paid > 0
-          ? `تم حفظ الفاتورة ${saved.invoiceNumber} وإضافة ${formatCurrency(saved.paid)} تلقائياً إلى دخل حسابات المطبعة.`
-          : `تم حفظ الفاتورة الآجلة ${saved.invoiceNumber} في سجل الفواتير وحساب العميل.`
+          ? `تم حفظ الفاتورة ${saved.invoiceNumber}${dateSuffix} وإضافة ${formatCurrency(saved.paid)} تلقائياً إلى دخل حسابات المطبعة.`
+          : `تم حفظ الفاتورة الآجلة ${saved.invoiceNumber}${dateSuffix} في سجل الفواتير وحساب العميل.`
       );
       setInvoiceNumber(`KP-${Number(saved.invoiceNumber.replace(/\D/g, '') || 1000) + 1}`);
     } finally {
@@ -299,6 +306,7 @@ export const InvoiceView: React.FC = () => {
     totals,
     effectivePaidNumber,
     dateStr,
+    todayStr,
     notes,
     saveInvoice,
     triggerAlert,
@@ -445,11 +453,11 @@ export const InvoiceView: React.FC = () => {
     setCustomerType(inv.customerType);
     setSellerName(inv.sellerName);
     setItems(inv.items.map((it) => ({ ...it })));
-    setDiscount(inv.discount);
+    setDiscountInput(inv.discount > 0 ? String(inv.discount) : '');
     setHasDelivery(Boolean(inv.hasDelivery));
     setDeliveryZoneId(inv.deliveryZoneId || '');
     setDeliveryZoneName(inv.deliveryZoneName || '');
-    setDeliveryFee(Number(inv.deliveryFee) || 0);
+    setDeliveryFeeInput(inv.deliveryFee && inv.deliveryFee > 0 ? String(inv.deliveryFee) : '');
     setCourierId(inv.courierId || '');
     setPaidInput(String(inv.paid));
     setNotes(inv.notes || '');
@@ -662,7 +670,32 @@ export const InvoiceView: React.FC = () => {
                 />
               </div>
 
-              <div className="sm:col-span-2">
+              <div>
+                <div className="mb-1 flex items-center justify-between gap-2">
+                  <label htmlFor="inv-date" className="block text-xs font-semibold text-slate-600 dark:text-slate-400">
+                    تاريخ الفاتورة
+                  </label>
+                  {dateStr !== todayStr && (
+                    <button
+                      type="button"
+                      onClick={() => setDateStr(todayStr)}
+                      className="text-[10px] font-bold text-indigo-600 hover:underline dark:text-indigo-400"
+                    >
+                      إرجاع لليوم
+                    </button>
+                  )}
+                </div>
+                <input
+                  id="inv-date"
+                  type="date"
+                  value={dateStr}
+                  max={todayStr}
+                  onChange={(e) => setDateStr(e.target.value || todayStr)}
+                  className="kp-tabular w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-bold text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                />
+              </div>
+
+              <div>
                 <label htmlFor="inv-address" className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-400">
                   عنوان العميل
                 </label>
@@ -675,6 +708,12 @@ export const InvoiceView: React.FC = () => {
                   className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
                 />
               </div>
+
+              {dateStr !== todayStr && (
+                <div className="sm:col-span-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-bold text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300">
+                  تنبيه: هذه الفاتورة ستُسجل بتاريخ سابق ({dateStr}) في سجل الفواتير ودخل نفس التاريخ.
+                </div>
+              )}
             </div>
           </div>
 
@@ -756,9 +795,12 @@ export const InvoiceView: React.FC = () => {
                             <input
                               type="number"
                               min="1"
-                              value={item.widthCm ?? ''}
+                              value={item.widthCm ? item.widthCm : ''}
+                              placeholder="العرض"
                               onChange={(e) =>
-                                handleUpdateItem(item.id, { widthCm: Number(e.target.value) || 0 })
+                                handleUpdateItem(item.id, {
+                                  widthCm: e.target.value === '' ? undefined : Number(e.target.value) || undefined,
+                                })
                               }
                               className="kp-tabular w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-sm dark:border-slate-700 dark:bg-slate-900 dark:text-white"
                             />
@@ -770,9 +812,12 @@ export const InvoiceView: React.FC = () => {
                             <input
                               type="number"
                               min="1"
-                              value={item.heightCm ?? ''}
+                              value={item.heightCm ? item.heightCm : ''}
+                              placeholder="الطول"
                               onChange={(e) =>
-                                handleUpdateItem(item.id, { heightCm: Number(e.target.value) || 0 })
+                                handleUpdateItem(item.id, {
+                                  heightCm: e.target.value === '' ? undefined : Number(e.target.value) || undefined,
+                                })
                               }
                               className="kp-tabular w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-sm dark:border-slate-700 dark:bg-slate-900 dark:text-white"
                             />
@@ -798,9 +843,12 @@ export const InvoiceView: React.FC = () => {
                           type="number"
                           min="0"
                           step="0.01"
-                          value={item.unitPrice}
+                          value={item.unitPrice === 0 ? '' : item.unitPrice}
+                          placeholder="اكتب السعر"
                           onChange={(e) =>
-                            handleUpdateItem(item.id, { unitPrice: Number(e.target.value) || 0 })
+                            handleUpdateItem(item.id, {
+                              unitPrice: e.target.value === '' ? 0 : Math.max(0, Number(e.target.value) || 0),
+                            })
                           }
                           className="kp-tabular w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-bold text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
                         />
@@ -813,9 +861,12 @@ export const InvoiceView: React.FC = () => {
                         <input
                           type="number"
                           min="1"
-                          value={item.quantity}
+                          value={item.quantity === 0 ? '' : item.quantity}
+                          placeholder="1"
                           onChange={(e) =>
-                            handleUpdateItem(item.id, { quantity: Math.max(1, Number(e.target.value) || 1) })
+                            handleUpdateItem(item.id, {
+                              quantity: e.target.value === '' ? 0 : Math.max(0, Number(e.target.value) || 0),
+                            })
                           }
                           className="kp-tabular w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-bold text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
                         />
@@ -895,8 +946,9 @@ export const InvoiceView: React.FC = () => {
                     type="number"
                     min="0"
                     step="0.5"
-                    value={deliveryFee}
-                    onChange={(e) => setDeliveryFee(Math.max(0, Number(e.target.value) || 0))}
+                    value={deliveryFeeInput}
+                    placeholder="اكتب سعر التوصيل"
+                    onChange={(e) => setDeliveryFeeInput(e.target.value)}
                     className="kp-tabular w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-bold text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
                   />
                 </div>
@@ -951,8 +1003,9 @@ export const InvoiceView: React.FC = () => {
                   type="number"
                   min="0"
                   step="0.01"
-                  value={discount}
-                  onChange={(e) => setDiscount(Math.max(0, Number(e.target.value) || 0))}
+                  value={discountInput}
+                  placeholder="اكتب الخصم"
+                  onChange={(e) => setDiscountInput(e.target.value)}
                   className="kp-tabular w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-bold text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
                 />
               </div>
