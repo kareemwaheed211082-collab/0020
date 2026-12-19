@@ -11,6 +11,7 @@ import {
   Moon,
   Save,
   Sun,
+  UserCheck,
   Wallet,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
@@ -38,6 +39,7 @@ export const TopBar: React.FC<TopBarProps> = ({ onOpenMobileMenu }) => {
     markAllAlertsSeen,
     setShowQuickExpense,
     setShowQuickAdvance,
+    setShowQuickCheckOut,
     triggerAlert,
     saveAllNow,
     syncBusy,
@@ -224,6 +226,17 @@ export const TopBar: React.FC<TopBarProps> = ({ onOpenMobileMenu }) => {
           >
             <ArrowUpRight className="h-3.5 w-3.5" />
             <span>خارج من الخزنة</span>
+          </button>
+
+          {/* Quick Shortcut: Combined Attendance Check-In & Check-Out (right beside Advance in RTL) */}
+          <button
+            type="button"
+            onClick={() => setShowQuickCheckOut(true)}
+            aria-label="حضور وانصراف العاملين"
+            className="inline-flex min-h-[38px] items-center gap-1.5 whitespace-nowrap shrink-0 rounded-xl border border-indigo-200 bg-indigo-50 px-2.5 sm:px-3 py-1 text-xs font-bold text-indigo-800 transition hover:bg-indigo-100 dark:border-indigo-900/60 dark:bg-indigo-950/50 dark:text-indigo-300 dark:hover:bg-indigo-950"
+          >
+            <UserCheck className="h-3.5 w-3.5" />
+            <span>حضور وانصراف</span>
           </button>
 
           {/* Quick Shortcut: Salary Advance */}

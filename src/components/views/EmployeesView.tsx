@@ -577,84 +577,182 @@ export const EmployeesView: React.FC = () => {
         </div>
       )}
 
-      {/* TAB 2: Protected Attendance Log */}
+      {/* TAB 2: Protected Attendance Log + Direct Check-In / Check-Out */}
       {tab === 'attendance' && (
-        <div className="kp-app-surface rounded-2xl border border-slate-200 p-4 dark:border-slate-800">
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-xs font-bold text-slate-600 dark:text-slate-300">
-              <Lock className="h-4 w-4 kp-icon-color" />
-              <span>سجل الحضور والانصراف (التعديل أو الحذف محمي بكلمة مرور المالك)</span>
+        <div className="space-y-4">
+          {/* Quick Today Check-in / Check-out Strip */}
+          <div className="kp-app-surface rounded-2xl border border-slate-200 p-4 dark:border-slate-800">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                تسجيل حضور وانصراف اليوم ({todayStr})
+              </h3>
+              <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                سجّل حضور أو انصراف أي موظف مباشرة من هنا
+              </span>
             </div>
+
+            {employees.length === 0 ? (
+              <p className="py-4 text-center text-xs text-slate-400">
+                لا يوجد موظفون مسجلون حالياً.
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                {employees.map((emp) => {
+                  const todayAtt = attendance.find(
+                    (a) => a.employeeId === emp.id && a.dateStr === todayStr
+                  );
+                  return (
+                    <div
+                      key={emp.id}
+                      className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/60 p-3 dark:border-slate-800 dark:bg-slate-800/40"
+                    >
+                      <div className="min-w-0">
+                        <div className="truncate text-xs font-extrabold text-slate-900 dark:text-white">
+                          {emp.name}
+                        </div>
+                        <div className="kp-tabular text-[10px] text-slate-500 dark:text-slate-400">
+                          {todayAtt
+                            ? todayAtt.status === 'absent'
+                              ? 'غائب اليوم'
+                              : todayAtt.checkOut
+                              ? `حضر ${todayAtt.checkIn} · انصرف ${todayAtt.checkOut}`
+                              : `حضر الساعة ${todayAtt.checkIn}`
+                            : 'لم يُسجل حضور بعد'}
+                        </div>
+                      </div>
+
+                      {isTodayFriday ? (
+                        <span className="shrink-0 rounded-lg bg-emerald-100 px-2 py-1 text-[10px] font-bold text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
+                          إجازة
+                        </span>
+                      ) : !todayAtt ? (
+                        <button
+                          type="button"
+                          onClick={() => void recordCheckIn(emp.id, getCurrentTimeHHMM(), todayStr)}
+                          className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-[11px] font-bold text-white transition hover:bg-emerald-700"
+                        >
+                          <LogIn className="h-3.5 w-3.5" />
+                          <span>حضور</span>
+                        </button>
+                      ) : todayAtt.status === 'absent' ? (
+                        <span className="shrink-0 rounded-lg bg-rose-100 px-2 py-1 text-[10px] font-bold text-rose-700">
+                          غائب
+                        </span>
+                      ) : !todayAtt.checkOut ? (
+                        <button
+                          type="button"
+                          onClick={() => void recordCheckOut(todayAtt.id, getCurrentTimeHHMM())}
+                          className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1.5 text-[11px] font-extrabold text-white transition hover:bg-indigo-700"
+                        >
+                          <LogOutIcon className="h-3.5 w-3.5" />
+                          <span>انصراف</span>
+                        </button>
+                      ) : (
+                        <span className="shrink-0 rounded-lg bg-emerald-100 px-2 py-1 text-[10px] font-bold text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
+                          مكتمل
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
-          {attendance.length === 0 ? (
-            <p className="py-8 text-center text-sm text-slate-400">
-              لا توجد سجلات حضور بعد.
-            </p>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-right text-sm">
-                <thead>
-                  <tr className="border-b border-slate-200 text-xs text-slate-500 dark:border-slate-800">
-                    <th className="py-2.5 px-3">الموظف</th>
-                    <th className="py-2.5 px-3">التاريخ</th>
-                    <th className="py-2.5 px-3 text-center">حضور</th>
-                    <th className="py-2.5 px-3 text-center">انصراف</th>
-                    <th className="py-2.5 px-3 text-center">تأخير</th>
-                    <th className="py-2.5 px-3 text-center">الجزاء</th>
-                    <th className="py-2.5 px-3 text-center">إجراءات (محمي)</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {attendance.map((rec) => (
-                    <tr key={rec.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
-                      <td className="py-3 px-3 font-bold">{rec.employeeName}</td>
-                      <td className="kp-tabular py-3 px-3 text-xs text-slate-500">{rec.dateStr}</td>
-                      <td className="kp-tabular py-3 px-3 text-center font-semibold">
-                        {rec.checkIn || '—'}
-                      </td>
-                      <td className="kp-tabular py-3 px-3 text-center font-semibold">
-                        {rec.checkOut || '—'}
-                      </td>
-                      <td className="kp-tabular py-3 px-3 text-center text-xs font-bold">
-                        {rec.lateMinutes > 0 ? `${rec.lateMinutes} دقيقة` : 'منضبط'}
-                      </td>
-                      <td className="py-3 px-3 text-center text-xs font-bold">
-                        {rec.halfDayPenalty ? (
-                          <span className="text-rose-600 dark:text-rose-400">خصم نصف يوم</span>
-                        ) : rec.status === 'absent' ? (
-                          <span className="text-rose-700">غياب</span>
-                        ) : (
-                          <span className="text-emerald-600">لا يوجد</span>
-                        )}
-                      </td>
-                      <td className="py-3 px-3">
-                        <div className="flex items-center justify-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => setPendingAction({ type: 'edit', record: rec })}
-                            aria-label={`تعديل حضور ${rec.employeeName}`}
-                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-                          >
-                            <Lock className="h-3 w-3" />
-                            <span>تعديل</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setPendingAction({ type: 'delete', record: rec })}
-                            aria-label={`حذف حضور ${rec.employeeName}`}
-                            className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60"
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+          <div className="kp-app-surface rounded-2xl border border-slate-200 p-4 dark:border-slate-800">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-bold text-slate-600 dark:text-slate-300">
+                <Lock className="h-4 w-4 kp-icon-color" />
+                <span>سجل الحضور والانصراف (التعديل أو الحذف محمي بكلمة مرور المالك)</span>
+              </div>
             </div>
-          )}
+
+            {attendance.length === 0 ? (
+              <p className="py-8 text-center text-sm text-slate-400">
+                لا توجد سجلات حضور بعد.
+              </p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-right text-sm">
+                  <thead>
+                    <tr className="border-b border-slate-200 text-xs text-slate-500 dark:border-slate-800">
+                      <th className="py-2.5 px-3">الموظف</th>
+                      <th className="py-2.5 px-3">التاريخ</th>
+                      <th className="py-2.5 px-3 text-center">حضور</th>
+                      <th className="py-2.5 px-3 text-center">انصراف</th>
+                      <th className="py-2.5 px-3 text-center">تأخير</th>
+                      <th className="py-2.5 px-3 text-center">الجزاء</th>
+                      <th className="py-2.5 px-3 text-center">إجراءات</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {attendance.map((rec) => {
+                      const canCheckOutNow =
+                        !rec.checkOut &&
+                        rec.status !== 'absent' &&
+                        !isFriday(rec.dateStr);
+                      return (
+                        <tr key={rec.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                          <td className="py-3 px-3 font-bold">{rec.employeeName}</td>
+                          <td className="kp-tabular py-3 px-3 text-xs text-slate-500">{rec.dateStr}</td>
+                          <td className="kp-tabular py-3 px-3 text-center font-semibold">
+                            {rec.checkIn || '—'}
+                          </td>
+                          <td className="kp-tabular py-3 px-3 text-center font-semibold">
+                            {rec.checkOut || '—'}
+                          </td>
+                          <td className="kp-tabular py-3 px-3 text-center text-xs font-bold">
+                            {rec.lateMinutes > 0 ? `${rec.lateMinutes} دقيقة` : 'منضبط'}
+                          </td>
+                          <td className="py-3 px-3 text-center text-xs font-bold">
+                            {rec.halfDayPenalty ? (
+                              <span className="text-rose-600 dark:text-rose-400">خصم نصف يوم</span>
+                            ) : rec.status === 'absent' ? (
+                              <span className="text-rose-700">غياب</span>
+                            ) : (
+                              <span className="text-emerald-600">لا يوجد</span>
+                            )}
+                          </td>
+                          <td className="py-3 px-3">
+                            <div className="flex items-center justify-center gap-1">
+                              {canCheckOutNow && (
+                                <button
+                                  type="button"
+                                  onClick={() => void recordCheckOut(rec.id, getCurrentTimeHHMM())}
+                                  aria-label={`تسجيل انصراف ${rec.employeeName}`}
+                                  className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-indigo-700"
+                                >
+                                  <LogOutIcon className="h-3 w-3" />
+                                  <span>انصراف</span>
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => setPendingAction({ type: 'edit', record: rec })}
+                                aria-label={`تعديل حضور ${rec.employeeName}`}
+                                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                              >
+                                <Lock className="h-3 w-3" />
+                                <span>تعديل</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setPendingAction({ type: 'delete', record: rec })}
+                                aria-label={`حذف حضور ${rec.employeeName}`}
+                                className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60"
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
         </div>
       )}
 

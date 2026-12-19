@@ -12,7 +12,11 @@ import type {
   ThemeSettings,
   Transaction,
 } from '../types';
-import { getLocalDateStr, getMonthKey } from './calculations';
+import {
+  DEFAULT_WHATSAPP_MESSAGE_TEMPLATE,
+  getLocalDateStr,
+  getMonthKey,
+} from './calculations';
 
 export const DEFAULT_INVOICE_CONFIG = {
   showLogo: true,
@@ -38,6 +42,7 @@ export const DEFAULT_INVOICE_CONFIG = {
   paddingMm: 10,
   fontSizePx: 13,
   sectionOrder: ['header', 'customer', 'items', 'totals', 'footer'] as const,
+  whatsappMessageTemplate: DEFAULT_WHATSAPP_MESSAGE_TEMPLATE,
 };
 
 export const DEFAULT_THEME_SETTINGS: ThemeSettings = {

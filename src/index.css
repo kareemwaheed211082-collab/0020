@@ -117,48 +117,123 @@ textarea:focus-visible {
   background: rgba(100, 116, 139, 0.45);
 }
 
-/* Permanent A4 Print Configuration */
+/* Permanent Single-Page A4 Print Configuration (always white background, even in dark mode) */
 @page {
   size: A4 portrait;
-  margin: 8mm;
+  margin: 6mm;
+  background: #ffffff;
 }
 
 @media print {
+  :root,
+  .dark,
   html,
-  body {
+  body,
+  #root,
+  .kp-app-bg,
+  .kp-app-bg > div,
+  main,
+  .kp-print-container,
+  .kp-print-grid,
+  .print-only-full {
     background: #ffffff !important;
+    background-color: #ffffff !important;
+    color-scheme: light !important;
     color: #0f172a !important;
-    width: 210mm !important;
-    min-height: 297mm !important;
+    width: 100% !important;
+    max-width: none !important;
+    min-height: 0 !important;
+    height: auto !important;
     margin: 0 !important;
     padding: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
+    overflow: visible !important;
+    display: block !important;
+    gap: 0 !important;
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
+  }
+
+  .kp-print-container > *,
+  .kp-print-grid > * {
+    margin: 0 !important;
+    padding: 0 !important;
   }
 
   .no-print {
     display: none !important;
   }
 
-  .print-only-full {
-    display: block !important;
-    position: static !important;
-    width: 100% !important;
-    margin: 0 !important;
-    padding: 0 !important;
-    box-shadow: none !important;
-    border: none !important;
-  }
-
   #printable-invoice {
     width: 100% !important;
-    max-width: none !important;
-    min-height: auto !important;
+    max-width: 198mm !important;
+    min-height: 0 !important;
+    height: auto !important;
+    background: #ffffff !important;
+    background-color: #ffffff !important;
     box-shadow: none !important;
     border: none !important;
     border-radius: 0 !important;
-    margin: 0 !important;
-    page-break-inside: avoid;
+    margin: 0 auto !important;
+    padding: 4mm !important;
+    box-sizing: border-box !important;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+    break-after: avoid !important;
+    page-break-after: avoid !important;
+    overflow: visible !important;
+  }
+
+  #printable-invoice .kp-inv-stack > * + * {
+    margin-top: 8px !important;
+  }
+
+  #printable-invoice .kp-inv-header {
+    padding: 12px 16px !important;
+  }
+
+  #printable-invoice .kp-inv-customer {
+    padding: 10px 14px !important;
+    gap: 8px !important;
+  }
+
+  #printable-invoice table th,
+  #printable-invoice table td {
+    padding: 5px 7px !important;
+  }
+
+  #printable-invoice .kp-inv-totals {
+    gap: 10px !important;
+  }
+
+  #printable-invoice .kp-inv-totals-box {
+    padding: 10px 12px !important;
+  }
+
+  #printable-invoice .kp-inv-totals-box > * + * {
+    margin-top: 5px !important;
+  }
+
+  #printable-invoice .kp-inv-footer {
+    padding-top: 10px !important;
+  }
+
+  #printable-invoice .kp-inv-sig {
+    margin-bottom: 10px !important;
+  }
+
+  #printable-invoice .kp-inv-sig-line {
+    margin-top: 16px !important;
+  }
+
+  #printable-invoice tr,
+  #printable-invoice .kp-inv-header,
+  #printable-invoice .kp-inv-customer,
+  #printable-invoice .kp-inv-totals,
+  #printable-invoice .kp-inv-footer {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
   }
 }
 

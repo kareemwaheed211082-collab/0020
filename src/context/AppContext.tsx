@@ -221,6 +221,8 @@ export interface AppContextValue {
   setShowQuickExpense: (v: boolean) => void;
   showQuickAdvance: boolean;
   setShowQuickAdvance: (v: boolean) => void;
+  showQuickCheckOut: boolean;
+  setShowQuickCheckOut: (v: boolean) => void;
 
   // Mutations — Products & Categories
   addCategory: (name: string) => Promise<void>;
@@ -331,6 +333,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [activeBanner, setActiveBanner] = useState<AlertEvent | null>(null);
   const [showQuickExpense, setShowQuickExpense] = useState(false);
   const [showQuickAdvance, setShowQuickAdvance] = useState(false);
+  const [showQuickCheckOut, setShowQuickCheckOut] = useState(false);
   const [openInvoiceId, setOpenInvoiceId] = useState<string | null>(null);
 
   const bannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -2569,6 +2572,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setShowQuickExpense,
     showQuickAdvance,
     setShowQuickAdvance,
+    showQuickCheckOut,
+    setShowQuickCheckOut,
     addCategory,
     updateCategory,
     deleteCategory,

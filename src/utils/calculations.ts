@@ -402,3 +402,66 @@ export function findUnlinkedPaidInvoices(
   return result;
 }
 
+export const DEFAULT_WHATSAPP_MESSAGE_TEMPLATE = [
+  'مرحباً {العميل} 👋',
+  'فاتورة مطبعة كريم رقم: {رقم_الفاتورة}',
+  'الإجمالي: {الاجمالي}',
+  'المدفوع: {المدفوع}',
+  '{الحالة}',
+  'شكراً لتعاملكم مع مطبعة كريم.',
+].join('\n');
+
+export const WHATSAPP_MESSAGE_PLACEHOLDERS = [
+  { token: '{العميل}', label: 'اسم العميل' },
+  { token: '{رقم_الفاتورة}', label: 'رقم الفاتورة' },
+  { token: '{الاجمالي}', label: 'الإجمالي' },
+  { token: '{المدفوع}', label: 'المدفوع' },
+  { token: '{المتبقي}', label: 'المتبقي' },
+  { token: '{الحالة}', label: 'حالة السداد' },
+  { token: '{التاريخ}', label: 'التاريخ' },
+  { token: '{التوصيل}', label: 'رسوم التوصيل' },
+] as const;
+
+export interface WhatsAppMessageData {
+  invoiceNumber: string;
+  customerName: string;
+  customerPhone?: string;
+  customerAddress?: string;
+  dateStr?: string;
+  total: number;
+  paid: number;
+  remaining: number;
+  deliveryFee?: number;
+}
+
+export function buildWhatsAppInvoiceMessage(
+  template: string | undefined,
+  data: WhatsAppMessageData
+): string {
+  const source =
+    typeof template === 'string' && template.trim().length > 0
+      ? template
+      : DEFAULT_WHATSAPP_MESSAGE_TEMPLATE;
+
+  const remaining = Math.max(0, Number(data.remaining) || 0);
+  const deliveryFee = Math.max(0, Number(data.deliveryFee) || 0);
+  const statusText =
+    remaining > 0 ? `المتبقي: ${formatCurrency(remaining)}` : 'تم السداد بالكامل ✅';
+
+  const values: Record<string, string> = {
+    '{العميل}': data.customerName?.trim() || 'عميلنا العزيز',
+    '{رقم_الفاتورة}': data.invoiceNumber?.trim() || '',
+    '{الاجمالي}': formatCurrency(Number(data.total) || 0),
+    '{المدفوع}': formatCurrency(Number(data.paid) || 0),
+    '{المتبقي}': remaining > 0 ? formatCurrency(remaining) : '0 ج.م',
+    '{الحالة}': statusText,
+    '{التاريخ}': data.dateStr?.trim() || '',
+    '{العنوان}': data.customerAddress?.trim() || '',
+    '{الهاتف}': data.customerPhone?.trim() || '',
+    '{التوصيل}': deliveryFee > 0 ? formatCurrency(deliveryFee) : 'بدون توصيل',
+  };
+
+  return source.replace(/\{[^}]+\}/g, (match) =>
+    Object.prototype.hasOwnProperty.call(values, match) ? values[match] : match
+  );
+}

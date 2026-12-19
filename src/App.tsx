@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { AlertBanner } from './components/AlertBanner';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { OfflineIndicator } from './components/PWAWidgets';
-import { QuickAdvanceModal, QuickExpenseModal } from './components/QuickModals';
+import { QuickAdvanceModal, QuickCheckOutModal, QuickExpenseModal } from './components/QuickModals';
 import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
 import { AccountsView } from './components/views/AccountsView';
@@ -56,6 +56,7 @@ function AppShell() {
       <OfflineIndicator />
       <QuickExpenseModal />
       <QuickAdvanceModal />
+      <QuickCheckOutModal />
     </div>
   );
 }

@@ -69,7 +69,7 @@ export const InvoicePrintable: React.FC<InvoicePrintableProps> = ({
         return (
           <div
             key="header"
-            className="rounded-xl p-5"
+            className="kp-inv-header rounded-xl p-5"
             style={{
               backgroundColor: config.headerBg,
               color: config.headerTextColor,
@@ -128,7 +128,7 @@ export const InvoicePrintable: React.FC<InvoicePrintableProps> = ({
         return (
           <div
             key="customer"
-            className="grid grid-cols-2 gap-3 rounded-xl border p-4 text-xs sm:grid-cols-4"
+            className="kp-inv-customer grid grid-cols-2 gap-3 rounded-xl border p-4 text-xs sm:grid-cols-4"
             style={{
               borderColor: config.tableBorderColor,
               color: config.bodyTextColor,
@@ -248,7 +248,7 @@ export const InvoicePrintable: React.FC<InvoicePrintableProps> = ({
 
       case 'totals':
         return (
-          <div key="totals" className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+          <div key="totals" className="kp-inv-totals flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
             <div className="flex-1">
               {config.showNotes && notes && (
                 <div
@@ -262,7 +262,7 @@ export const InvoicePrintable: React.FC<InvoicePrintableProps> = ({
             </div>
 
             <div
-              className="w-full space-y-2 rounded-xl border p-4 sm:w-72"
+              className="kp-inv-totals-box w-full space-y-2 rounded-xl border p-4 sm:w-72"
               style={{ borderColor: config.tableBorderColor, color: config.bodyTextColor }}
             >
               <div className="flex items-center justify-between text-xs">
@@ -314,18 +314,18 @@ export const InvoicePrintable: React.FC<InvoicePrintableProps> = ({
         return (
           <div
             key="footer"
-            className="border-t pt-4 text-xs"
+            className="kp-inv-footer border-t pt-4 text-xs"
             style={{ borderColor: config.tableBorderColor, color: config.bodyTextColor }}
           >
             {config.showSignature && (
-              <div className="mb-4 grid grid-cols-2 gap-8 text-center">
+              <div className="kp-inv-sig mb-4 grid grid-cols-2 gap-8 text-center">
                 <div>
                   <div className="font-semibold opacity-70">توقيع المستلم</div>
-                  <div className="mx-auto mt-6 w-36 border-b border-dashed" style={{ borderColor: config.tableBorderColor }} />
+                  <div className="kp-inv-sig-line mx-auto mt-6 w-36 border-b border-dashed" style={{ borderColor: config.tableBorderColor }} />
                 </div>
                 <div>
                   <div className="font-semibold opacity-70">ختم {config.shopTitle || 'مطبعة كريم'}</div>
-                  <div className="mx-auto mt-6 w-36 border-b border-dashed" style={{ borderColor: config.tableBorderColor }} />
+                  <div className="kp-inv-sig-line mx-auto mt-6 w-36 border-b border-dashed" style={{ borderColor: config.tableBorderColor }} />
                 </div>
               </div>
             )}
@@ -343,7 +343,7 @@ export const InvoicePrintable: React.FC<InvoicePrintableProps> = ({
       id="printable-invoice"
       ref={containerRef}
       dir="rtl"
-      className="mx-auto w-full rounded-2xl border border-slate-200 shadow-sm"
+      className="mx-auto w-full rounded-2xl border border-slate-200 shadow-sm print:rounded-none print:border-none print:bg-white print:shadow-none"
       style={{
         backgroundColor: config.pageBgColor,
         color: config.bodyTextColor,
@@ -351,7 +351,7 @@ export const InvoicePrintable: React.FC<InvoicePrintableProps> = ({
         fontSize: `${config.fontSizePx}px`,
       }}
     >
-      <div className="space-y-4">
+      <div className="kp-inv-stack space-y-4">
         {config.sectionOrder.map((sec) => renderSection(sec))}
       </div>
     </div>

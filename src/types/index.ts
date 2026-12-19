@@ -207,6 +207,7 @@ export interface InvoiceDesignConfig {
   paddingMm: number;
   fontSizePx: number;
   sectionOrder: InvoiceSectionId[];
+  whatsappMessageTemplate?: string;
 }
 
 export interface ThemeSettings {

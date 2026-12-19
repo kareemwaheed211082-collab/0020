@@ -1,11 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Check,
+  ChevronDown,
+  ChevronUp,
   FilePlus2,
   FileText,
   History,
   MessageCircle,
   Plus,
   Printer,
+  RotateCcw,
   Save,
   Trash2,
   Truck,
@@ -13,11 +17,14 @@ import {
 import { useApp } from '../../context/AppContext';
 import type { CustomerType, InvoiceItem, Product } from '../../types';
 import {
+  buildWhatsAppInvoiceMessage,
   calculateInvoiceTotals,
   computeProductUnitPrice,
+  DEFAULT_WHATSAPP_MESSAGE_TEMPLATE,
   formatCurrency,
   generateId,
   getCurrentTimeHHMM,
+  WHATSAPP_MESSAGE_PLACEHOLDERS,
 } from '../../utils/calculations';
 import { shareInvoiceOnWhatsApp } from '../../utils/invoiceShare';
 import { InvoicePrintable } from './InvoicePrintable';
@@ -44,6 +51,7 @@ export const InvoiceView: React.FC = () => {
     todayStr,
     nextInvoiceNumber,
     saveInvoice,
+    updateInvoiceConfig,
     triggerAlert,
     setActiveSection,
     openInvoiceId,
@@ -51,6 +59,7 @@ export const InvoiceView: React.FC = () => {
   } = useApp();
 
   const invoiceRef = useRef<HTMLDivElement>(null);
+  const waTextareaRef = useRef<HTMLTextAreaElement>(null);
 
   const [invoiceNumber, setInvoiceNumber] = useState(nextInvoiceNumber);
   const [dateStr, setDateStr] = useState(todayStr);
@@ -73,6 +82,20 @@ export const InvoiceView: React.FC = () => {
   const [sharing, setSharing] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const [savedNotice, setSavedNotice] = useState('');
+  const [showWaEditor, setShowWaEditor] = useState(false);
+  const [waTemplate, setWaTemplate] = useState<string>(
+    theme.invoiceConfig.whatsappMessageTemplate || DEFAULT_WHATSAPP_MESSAGE_TEMPLATE
+  );
+  const [waTemplateDirty, setWaTemplateDirty] = useState(false);
+  const [waSavedNotice, setWaSavedNotice] = useState(false);
+
+  useEffect(() => {
+    if (!waTemplateDirty) {
+      setWaTemplate(
+        theme.invoiceConfig.whatsappMessageTemplate || DEFAULT_WHATSAPP_MESSAGE_TEMPLATE
+      );
+    }
+  }, [theme.invoiceConfig.whatsappMessageTemplate, waTemplateDirty]);
 
   const selectedCourier = useMemo(
     () => couriers.find((c) => c.id === courierId),
@@ -281,6 +304,66 @@ export const InvoiceView: React.FC = () => {
     triggerAlert,
   ]);
 
+  const renderedWhatsAppMessage = useMemo(
+    () =>
+      buildWhatsAppInvoiceMessage(waTemplate, {
+        invoiceNumber,
+        customerName: customerName.trim() || 'عميلنا العزيز',
+        customerPhone: customerPhone.trim(),
+        customerAddress: customerAddress.trim(),
+        dateStr,
+        deliveryFee: effectiveDeliveryFee,
+        total: totals.total,
+        paid: effectivePaidNumber,
+        remaining: totals.remaining,
+      }),
+    [
+      waTemplate,
+      invoiceNumber,
+      customerName,
+      customerPhone,
+      customerAddress,
+      dateStr,
+      effectiveDeliveryFee,
+      totals.total,
+      effectivePaidNumber,
+      totals.remaining,
+    ]
+  );
+
+  const handleInsertWaPlaceholder = useCallback((token: string) => {
+    const el = waTextareaRef.current;
+    if (!el) {
+      setWaTemplate((prev) => `${prev}${prev.endsWith(' ') || prev.endsWith('\n') || !prev ? '' : ' '}${token}`);
+      setWaTemplateDirty(true);
+      return;
+    }
+    const start = el.selectionStart ?? waTemplate.length;
+    const end = el.selectionEnd ?? waTemplate.length;
+    const next = waTemplate.slice(0, start) + token + waTemplate.slice(end);
+    setWaTemplate(next);
+    setWaTemplateDirty(true);
+    setTimeout(() => {
+      el.focus();
+      el.setSelectionRange(start + token.length, start + token.length);
+    }, 0);
+  }, [waTemplate]);
+
+  const handleSaveDefaultWaTemplate = useCallback(() => {
+    const cleaned = waTemplate.trim() || DEFAULT_WHATSAPP_MESSAGE_TEMPLATE;
+    setWaTemplate(cleaned);
+    updateInvoiceConfig({ whatsappMessageTemplate: cleaned });
+    setWaTemplateDirty(false);
+    setWaSavedNotice(true);
+    void triggerAlert('رسالة واتساب', 'تم حفظ نص رسالة واتساب كرسالة افتراضية لجميع الفواتير.', 'income', false);
+    setTimeout(() => setWaSavedNotice(false), 3000);
+  }, [waTemplate, updateInvoiceConfig, triggerAlert]);
+
+  const handleResetWaTemplate = useCallback(() => {
+    setWaTemplate(DEFAULT_WHATSAPP_MESSAGE_TEMPLATE);
+    setWaTemplateDirty(true);
+  }, []);
+
   const handleWhatsApp = useCallback(async () => {
     if (!invoiceRef.current) return;
     setSharing(true);
@@ -290,19 +373,65 @@ export const InvoiceView: React.FC = () => {
         invoiceNumber,
         customerName: customerName.trim() || 'عميلنا العزيز',
         customerPhone: customerPhone.trim(),
+        customerAddress: customerAddress.trim(),
+        dateStr,
+        deliveryFee: effectiveDeliveryFee,
         total: totals.total,
         paid: effectivePaidNumber,
         remaining: totals.remaining,
+        customMessage: renderedWhatsAppMessage,
       });
       void triggerAlert('مشاركة واتساب', res.message, res.status === 'error' ? 'expense' : 'income', false);
     } finally {
       setSharing(false);
     }
-  }, [invoiceNumber, customerName, customerPhone, totals, effectivePaidNumber, triggerAlert]);
+  }, [
+    invoiceNumber,
+    customerName,
+    customerPhone,
+    customerAddress,
+    dateStr,
+    effectiveDeliveryFee,
+    totals,
+    effectivePaidNumber,
+    renderedWhatsAppMessage,
+    triggerAlert,
+  ]);
+
+  const applySinglePagePrintFit = useCallback(() => {
+    const el = invoiceRef.current;
+    if (!el) return;
+    const style = el.style as CSSStyleDeclaration & { zoom?: string };
+    style.zoom = '';
+    const maxPrintablePx = 1015;
+    const height = el.scrollHeight;
+    if (height > maxPrintablePx) {
+      const ratio = Math.max(0.45, Math.floor((maxPrintablePx / height) * 100) / 100);
+      style.zoom = String(ratio);
+    }
+  }, []);
+
+  const clearSinglePagePrintFit = useCallback(() => {
+    const el = invoiceRef.current;
+    if (!el) return;
+    const style = el.style as CSSStyleDeclaration & { zoom?: string };
+    style.zoom = '';
+  }, []);
+
+  useEffect(() => {
+    window.addEventListener('beforeprint', applySinglePagePrintFit);
+    window.addEventListener('afterprint', clearSinglePagePrintFit);
+    return () => {
+      window.removeEventListener('beforeprint', applySinglePagePrintFit);
+      window.removeEventListener('afterprint', clearSinglePagePrintFit);
+    };
+  }, [applySinglePagePrintFit, clearSinglePagePrintFit]);
 
   const handlePrint = useCallback(() => {
+    applySinglePagePrintFit();
     window.print();
-  }, []);
+    setTimeout(clearSinglePagePrintFit, 400);
+  }, [applySinglePagePrintFit, clearSinglePagePrintFit]);
 
   const loadPastInvoice = useCallback((invId: string) => {
     const inv = invoices.find((x) => x.id === invId);
@@ -334,7 +463,7 @@ export const InvoiceView: React.FC = () => {
   }, [openInvoiceId, loadPastInvoice, clearOpenInvoice]);
 
   return (
-    <div className="space-y-5">
+    <div className="kp-print-container space-y-5 print:space-y-0">
       {/* Header Row */}
       <div className="no-print flex flex-wrap items-center justify-between gap-3">
         <div>
@@ -419,7 +548,7 @@ export const InvoiceView: React.FC = () => {
       )}
 
       {/* Main Split Workspace: Editor + Live A4 Preview */}
-      <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
+      <div className="kp-print-grid grid grid-cols-1 gap-5 xl:grid-cols-12 print:block print:gap-0">
         {/* Form Editor */}
         <div className="no-print space-y-4 xl:col-span-6">
           {/* Customer & Invoice Info */}
@@ -916,14 +1045,105 @@ export const InvoiceView: React.FC = () => {
 
       {/* Bottom Action Bar — placed below the invoice after finishing */}
       <div className="no-print kp-app-surface rounded-2xl border border-slate-200 p-4 shadow-sm dark:border-slate-800">
-        <div className="mb-2 flex items-center justify-between px-1">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 px-1">
           <span className="text-xs font-bold text-slate-600 dark:text-slate-300">
             بعد إنهاء الفاتورة
           </span>
-          <span className="kp-tabular text-xs font-extrabold text-slate-900 dark:text-white">
-            الإجمالي: {formatCurrency(totals.total)}
-          </span>
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setShowWaEditor((prev) => !prev)}
+              aria-expanded={showWaEditor}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-700 transition hover:bg-emerald-100 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300 dark:hover:bg-emerald-950/70"
+            >
+              <MessageCircle className="h-3.5 w-3.5" />
+              <span>تخصيص رسالة واتساب</span>
+              {showWaEditor ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+            </button>
+            <span className="kp-tabular text-xs font-extrabold text-slate-900 dark:text-white">
+              الإجمالي: {formatCurrency(totals.total)}
+            </span>
+          </div>
         </div>
+
+        {showWaEditor && (
+          <div className="mb-4 rounded-xl border border-emerald-200/80 bg-emerald-50/40 p-3.5 dark:border-emerald-900/50 dark:bg-emerald-950/20">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <label
+                htmlFor="wa-message-editor"
+                className="text-xs font-extrabold text-slate-800 dark:text-slate-100"
+              >
+                نص الرسالة المرسلة على واتساب مع الفاتورة
+              </label>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleResetWaTemplate}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  <span>إعادة للافتراضي</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveDefaultWaTemplate}
+                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1 text-[11px] font-bold text-white transition hover:bg-emerald-700"
+                >
+                  {waSavedNotice ? <Check className="h-3 w-3" /> : <Save className="h-3 w-3" />}
+                  <span>{waSavedNotice ? 'تم الحفظ كافتراضية' : 'حفظ كرسالة افتراضية'}</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="mb-2 flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                إدراج متغير تلقائي:
+              </span>
+              {WHATSAPP_MESSAGE_PLACEHOLDERS.map((item) => (
+                <button
+                  key={item.token}
+                  type="button"
+                  onClick={() => handleInsertWaPlaceholder(item.token)}
+                  className="rounded-lg border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-bold text-slate-700 transition hover:border-emerald-400 hover:text-emerald-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-emerald-600 dark:hover:text-emerald-300"
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+              <div>
+                <textarea
+                  ref={waTextareaRef}
+                  id="wa-message-editor"
+                  rows={5}
+                  value={waTemplate}
+                  onChange={(e) => {
+                    setWaTemplate(e.target.value);
+                    setWaTemplateDirty(true);
+                  }}
+                  placeholder="اكتب الرسالة التي تريد إرسالها مع الفاتورة..."
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs leading-relaxed text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                />
+                <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                  يمكنك كتابة أي نص حر أو استخدام المتغيرات مثل {'{العميل}'} و{'{الاجمالي}'} لتُستبدل تلقائياً.
+                </p>
+              </div>
+
+              <div className="rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-900">
+                <div className="mb-1.5 text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                  معاينة الرسالة النهائية لهذه الفاتورة:
+                </div>
+                <pre
+                  data-testid="wa-message-preview"
+                  className="whitespace-pre-wrap break-words font-sans text-xs leading-relaxed text-slate-800 dark:text-slate-100"
+                >
+                  {renderedWhatsAppMessage}
+                </pre>
+              </div>
+            </div>
+          </div>
+        )}
 
         <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center sm:gap-2.5">
           <button

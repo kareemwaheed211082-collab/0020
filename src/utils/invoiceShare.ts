@@ -1,14 +1,21 @@
 import { toBlob } from 'html-to-image';
-import { formatPhoneForWhatsApp, formatCurrency } from './calculations';
+import {
+  buildWhatsAppInvoiceMessage,
+  formatPhoneForWhatsApp,
+} from './calculations';
 
 export interface ShareInvoiceOptions {
   element: HTMLElement;
   invoiceNumber: string;
   customerName: string;
   customerPhone: string;
+  customerAddress?: string;
+  dateStr?: string;
+  deliveryFee?: number;
   total: number;
   paid: number;
   remaining: number;
+  customMessage?: string;
 }
 
 export interface ShareInvoiceResult {
@@ -19,17 +26,34 @@ export interface ShareInvoiceResult {
 export async function shareInvoiceOnWhatsApp(
   opts: ShareInvoiceOptions
 ): Promise<ShareInvoiceResult> {
-  const { element, invoiceNumber, customerName, customerPhone, total, paid, remaining } = opts;
+  const {
+    element,
+    invoiceNumber,
+    customerName,
+    customerPhone,
+    customerAddress,
+    dateStr,
+    deliveryFee,
+    total,
+    paid,
+    remaining,
+    customMessage,
+  } = opts;
 
-  const summaryLines = [
-    `مرحباً ${customerName || 'عميلنا العزيز'} 👋`,
-    `فاتورة مطبعة كريم رقم: ${invoiceNumber}`,
-    `الإجمالي: ${formatCurrency(total)}`,
-    `المدفوع: ${formatCurrency(paid)}`,
-    remaining > 0 ? `المتبقي: ${formatCurrency(remaining)}` : 'تم السداد بالكامل ✅',
-    'شكراً لتعاملكم مع مطبعة كريم.',
-  ];
-  const text = summaryLines.join('\n');
+  const text =
+    typeof customMessage === 'string' && customMessage.trim().length > 0
+      ? customMessage.trim()
+      : buildWhatsAppInvoiceMessage(undefined, {
+          invoiceNumber,
+          customerName,
+          customerPhone,
+          customerAddress,
+          dateStr,
+          deliveryFee,
+          total,
+          paid,
+          remaining,
+        });
   const waPhone = formatPhoneForWhatsApp(customerPhone);
   const waUrl = waPhone
     ? `https://wa.me/${waPhone}?text=${encodeURIComponent(text)}`

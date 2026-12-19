@@ -17,6 +17,7 @@ import {
   sanitizeInvoiceItems,
   getInvoiceLinkedPaidTotal,
   findUnlinkedPaidInvoices,
+  buildWhatsAppInvoiceMessage,
 } from './calculations';
 import type { Courier, Customer, Employee, Invoice, Product, Transaction } from '../types';
 
@@ -409,3 +410,52 @@ test('findUnlinkedPaidInvoices detects paid invoices missing from transactions a
   assert.equal(unlinked[0].missingAmount, 400);
 });
 
+test('buildWhatsAppInvoiceMessage renders custom templates, placeholders, and free text accurately', () => {
+  const defaultMsg = buildWhatsAppInvoiceMessage(undefined, {
+    invoiceNumber: 'KP-1050',
+    customerName: 'أحمد سامي',
+    total: 500,
+    paid: 500,
+    remaining: 0,
+  });
+  assert.match(defaultMsg, /مرحباً أحمد سامي/);
+  assert.match(defaultMsg, /KP-1050/);
+  assert.match(defaultMsg, /تم السداد بالكامل/);
+
+  const customMsg = buildWhatsAppInvoiceMessage(
+    'أهلاً {العميل} — طلبك رقم {رقم_الفاتورة} بتاريخ {التاريخ}\nالإجمالي: {الاجمالي} | التوصيل: {التوصيل}\n{الحالة}',
+    {
+      invoiceNumber: 'KP-1051',
+      customerName: 'مكتبة النور',
+      dateStr: '2026-12-19',
+      total: 450,
+      paid: 250,
+      remaining: 200,
+      deliveryFee: 50,
+    }
+  );
+  assert.equal(
+    customMsg,
+    'أهلاً مكتبة النور — طلبك رقم KP-1051 بتاريخ 2026-12-19\nالإجمالي: 450 ج.م | التوصيل: 50 ج.م\nالمتبقي: 200 ج.م'
+  );
+
+  // Free text without placeholders stays verbatim
+  const plainMsg = buildWhatsAppInvoiceMessage('تم تجهيز طلبكم ويمكنكم الاستلام الآن.', {
+    invoiceNumber: 'KP-1052',
+    customerName: 'عميل',
+    total: 100,
+    paid: 100,
+    remaining: 0,
+  });
+  assert.equal(plainMsg, 'تم تجهيز طلبكم ويمكنكم الاستلام الآن.');
+
+  // Unknown braces stay untouched
+  const unknownMsg = buildWhatsAppInvoiceMessage('مرحباً {غير_معروف}', {
+    invoiceNumber: 'KP-1053',
+    customerName: 'عميل',
+    total: 100,
+    paid: 100,
+    remaining: 0,
+  });
+  assert.equal(unknownMsg, 'مرحباً {غير_معروف}');
+});
