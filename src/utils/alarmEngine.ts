@@ -42,13 +42,27 @@ export const DEFAULT_ALARM_SETTINGS: AlarmSettings = {
 };
 
 const VALID_TONE_STYLES: ReadonlySet<string> = new Set(['urgent', 'siren', 'bell']);
-const PUSH_TOPIC_REGEX = /^[a-zA-Z0-9_-]{10,64}$/;
+const PUSH_TOPIC_REGEX = /^[a-zA-Z0-9_-]{8,64}$/;
+
+/**
+ * Extracts a clean ntfy topic name whether the user pasted a plain topic
+ * or a full URL like https://ntfy.sh/kp-xxxxxxxxxxxxxx.
+ */
+export function extractPushTopic(raw: string): string {
+  if (typeof raw !== 'string') return '';
+  let value = raw.trim();
+  value = value.replace(/^https?:\/\/(?:www\.)?ntfy\.sh\/?/i, '');
+  value = value.replace(/^ntfy\.sh\/?/i, '');
+  value = value.split(/[?#]/)[0].trim();
+  value = value.replace(/^\/+|\/+$/g, '');
+  return value.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+}
 
 /**
  * Validates a private push channel topic identifier.
  */
 export function isValidPushTopic(topic: string): boolean {
-  return PUSH_TOPIC_REGEX.test(topic.trim());
+  return PUSH_TOPIC_REGEX.test(extractPushTopic(topic));
 }
 
 /**
@@ -93,7 +107,7 @@ export function normalizeAlarmSettings(input?: Partial<AlarmSettings> | null): A
 
   const cleanTopic =
     typeof raw.backgroundPushTopic === 'string'
-      ? raw.backgroundPushTopic.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)
+      ? extractPushTopic(raw.backgroundPushTopic)
       : '';
 
   return {
@@ -459,6 +473,25 @@ export async function releaseWakeLock(): Promise<void> {
   }
 }
 
+export interface PushDeliveryResult {
+  ok: boolean;
+  id?: string | null;
+  topic?: string;
+  time?: number;
+  channelUrl?: string;
+  error?: string;
+}
+
+export interface PushChannelVerifyResult {
+  ok: boolean;
+  topic?: string;
+  channelUrl?: string;
+  messageCount?: number;
+  latestTime?: number | null;
+  latestTitle?: string | null;
+  error?: string;
+}
+
 /**
  * Dispatches an instant background push notification via our server-side proxy
  * so phones receive alerts even when the browser/PWA is completely closed.
@@ -468,10 +501,13 @@ export async function sendBackgroundPushNotification(
   title: string,
   message: string,
   alertType: AlertType
-): Promise<{ ok: boolean; error?: string }> {
+): Promise<PushDeliveryResult> {
   const payload = buildPushNotificationPayload(settings, title, message, alertType);
   if (!payload) {
-    return { ok: false, error: 'تأكد من تفعيل الإشعارات الخلفية وكتابة رمز قناة خاص (10 أحرف أو أكثر).' };
+    return {
+      ok: false,
+      error: 'تأكد من تفعيل الإشعارات الخلفية وكتابة رمز قناة خاص (8 أحرف إنجليزية أو أكثر).',
+    };
   }
   try {
     const res = await fetch('/api/push/notify', {
@@ -479,12 +515,47 @@ export async function sendBackgroundPushNotification(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
+    const body = (await res.json().catch(() => ({}))) as PushDeliveryResult;
     if (!res.ok) {
-      const body = (await res.json().catch(() => ({}))) as { error?: string };
       return { ok: false, error: body.error || `تعذر إرسال الإشعار (${res.status})` };
     }
-    return { ok: true };
+    return {
+      ok: true,
+      id: body.id ?? null,
+      topic: body.topic || payload.topic,
+      time: body.time,
+      channelUrl: body.channelUrl || `https://ntfy.sh/${payload.topic}`,
+    };
   } catch {
     return { ok: false, error: 'تعذر الاتصال بخادم الإشعارات الفورية حالياً.' };
+  }
+}
+
+/**
+ * Queries our server proxy to confirm messages actually reached ntfy.sh on this topic.
+ */
+export async function verifyBackgroundPushChannel(
+  rawTopic: string
+): Promise<PushChannelVerifyResult> {
+  const topic = extractPushTopic(rawTopic);
+  if (!isValidPushTopic(topic)) {
+    return { ok: false, error: 'رمز القناة غير صالح (8 إلى 64 حرفاً أو رقماً إنجليزياً).' };
+  }
+  try {
+    const res = await fetch(`/api/push/verify?topic=${encodeURIComponent(topic)}`);
+    const body = (await res.json().catch(() => ({}))) as PushChannelVerifyResult;
+    if (!res.ok) {
+      return { ok: false, error: body.error || `تعذر فحص القناة (${res.status})` };
+    }
+    return {
+      ok: true,
+      topic: body.topic || topic,
+      channelUrl: body.channelUrl || `https://ntfy.sh/${topic}`,
+      messageCount: typeof body.messageCount === 'number' ? body.messageCount : 0,
+      latestTime: body.latestTime ?? null,
+      latestTitle: body.latestTitle ?? null,
+    };
+  } catch {
+    return { ok: false, error: 'تعذر الاتصال بخادم فحص الإشعارات حالياً.' };
   }
 }

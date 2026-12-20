@@ -32,6 +32,7 @@ import {
   WHATSAPP_MESSAGE_PLACEHOLDERS,
 } from '../../utils/calculations';
 import { shareInvoiceOnWhatsApp } from '../../utils/invoiceShare';
+import { getMaxPrintableHeightPx, PAPER_SIZES } from '../../utils/designSettings';
 import { InvoicePrintable } from './InvoicePrintable';
 
 function makeBlankItem(): InvoiceItem {
@@ -53,6 +54,8 @@ export const InvoiceView: React.FC = () => {
     deliveryZones,
     couriers,
     theme,
+    invoiceStudio,
+    newInvoiceRequestSeq,
     todayStr,
     nextInvoiceNumber,
     saveInvoice,
@@ -269,6 +272,14 @@ export const InvoiceView: React.FC = () => {
     setSavedNotice('');
     setDuplicateNotice('');
   }, [nextInvoiceNumber, todayStr]);
+
+  const lastNewInvoiceSeqRef = useRef(0);
+  useEffect(() => {
+    if (newInvoiceRequestSeq > 0 && newInvoiceRequestSeq !== lastNewInvoiceSeqRef.current) {
+      lastNewInvoiceSeqRef.current = newInvoiceRequestSeq;
+      handleNewInvoice();
+    }
+  }, [newInvoiceRequestSeq, handleNewInvoice]);
 
   const normalizedItemsForCheck = useMemo(
     () =>
@@ -512,13 +523,13 @@ export const InvoiceView: React.FC = () => {
     if (!el) return;
     const style = el.style as CSSStyleDeclaration & { zoom?: string };
     style.zoom = '';
-    const maxPrintablePx = 1015;
+    const maxPrintablePx = getMaxPrintableHeightPx(invoiceStudio);
     const height = el.scrollHeight;
     if (height > maxPrintablePx) {
-      const ratio = Math.max(0.45, Math.floor((maxPrintablePx / height) * 100) / 100);
+      const ratio = Math.max(0.42, Math.floor((maxPrintablePx / height) * 100) / 100);
       style.zoom = String(ratio);
     }
-  }, []);
+  }, [invoiceStudio]);
 
   const clearSinglePagePrintFit = useCallback(() => {
     const el = invoiceRef.current;
@@ -1273,7 +1284,7 @@ export const InvoiceView: React.FC = () => {
         <div className="print-only-full xl:col-span-6">
           <div className="no-print mb-2 flex items-center justify-between px-1">
             <span className="text-xs font-bold text-slate-500 dark:text-slate-400">
-              معاينة حية للفاتورة (مقاس A4)
+              معاينة حية للفاتورة ({PAPER_SIZES[invoiceStudio.paperSize]?.label || invoiceStudio.paperSize})
             </span>
             <span className="text-[11px] text-slate-400">
               يمكن تعديل التصميم والألوان من صفحة تحديد المظهر
@@ -1283,6 +1294,7 @@ export const InvoiceView: React.FC = () => {
           <InvoicePrintable
             containerRef={invoiceRef}
             config={theme.invoiceConfig}
+            studio={invoiceStudio}
             invoiceNumber={invoiceNumber}
             dateStr={dateStr}
             timeStr={getCurrentTimeHHMM()}

@@ -80,8 +80,24 @@ import {
   stopRepeatingAlarm,
   subscribeRingingAlarms,
   unlockAlarmAudio,
+  verifyBackgroundPushChannel,
   type AlarmSettings,
+  type PushChannelVerifyResult,
+  type PushDeliveryResult,
 } from '../utils/alarmEngine';
+import {
+  buildDynamicPrintPageCss,
+  DEFAULT_APP_LAYOUT,
+  DEFAULT_INVOICE_STUDIO,
+  loadAppLayoutConfig,
+  loadInvoiceStudioConfig,
+  normalizeAppLayoutConfig,
+  normalizeInvoiceStudioConfig,
+  saveAppLayoutConfig,
+  saveInvoiceStudioConfig,
+  type AppLayoutConfig,
+  type InvoiceStudioConfig,
+} from '../utils/designSettings';
 import {
   createSeedData,
   DARK_THEME_DEFAULTS,
@@ -200,6 +216,8 @@ export interface AppContextValue {
   // Navigation & Auth
   activeSection: NavSection;
   setActiveSection: (s: NavSection) => void;
+  newInvoiceRequestSeq: number;
+  openNewInvoice: () => void;
   user: User | null;
   authReady: boolean;
   cloudSynced: boolean;
@@ -323,8 +341,18 @@ export interface AppContextValue {
   isAlarmRinging: boolean;
   stopAlarm: (alertId?: string) => void;
   testContinuousAlarm: () => Promise<void>;
-  sendTestBackgroundPush: () => Promise<{ ok: boolean; error?: string }>;
+  sendTestBackgroundPush: () => Promise<PushDeliveryResult>;
+  verifyPushChannel: (topic?: string) => Promise<PushChannelVerifyResult>;
+  lastPushStatus: PushDeliveryResult | null;
   wakeLockActive: boolean;
+
+  // Full Invoice Studio & App Layout Designer (device-local so rules & image limits stay safe)
+  invoiceStudio: InvoiceStudioConfig;
+  updateInvoiceStudio: (patch: Partial<InvoiceStudioConfig>) => void;
+  resetInvoiceStudio: () => void;
+  appLayout: AppLayoutConfig;
+  updateAppLayout: (patch: Partial<AppLayoutConfig>) => void;
+  resetAppLayout: () => void;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -336,7 +364,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }
   const init = initialRef.current;
 
-  const [activeSection, setActiveSection] = useState<NavSection>('invoice');
+  const [activeSection, setActiveSection] = useState<NavSection>('accounts');
+  const [newInvoiceRequestSeq, setNewInvoiceRequestSeq] = useState(0);
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [cloudSynced, setCloudSynced] = useState(false);
@@ -364,6 +393,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [showQuickCheckOut, setShowQuickCheckOut] = useState(false);
   const [openInvoiceId, setOpenInvoiceId] = useState<string | null>(null);
   const [alarmSettings, setAlarmSettings] = useState<AlarmSettings>(() => loadAlarmSettings());
+  const [lastPushStatus, setLastPushStatus] = useState<PushDeliveryResult | null>(null);
+  const [invoiceStudio, setInvoiceStudio] = useState<InvoiceStudioConfig>(() =>
+    loadInvoiceStudioConfig()
+  );
+  const [appLayout, setAppLayout] = useState<AppLayoutConfig>(() => loadAppLayoutConfig());
   const [ringingAlertIds, setRingingAlertIds] = useState<string[]>([]);
   const [wakeLockActive, setWakeLockActive] = useState(false);
 
@@ -433,15 +467,42 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const todayStr = getLocalDateStr(now);
   const monthKey = getMonthKey(now);
 
-  // Real-time ticking clock (updates every second)
+  // Real-time ticking clock + instant rollover refresh when returning from sleep/background
   useEffect(() => {
-    const interval = setInterval(() => {
-      setNow(new Date());
-    }, 1000);
-    return () => clearInterval(interval);
+    const syncNow = () => setNow(new Date());
+    const interval = setInterval(syncNow, 1000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') syncNow();
+    };
+    window.addEventListener('focus', syncNow);
+    window.addEventListener('online', syncNow);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('focus', syncNow);
+      window.removeEventListener('online', syncNow);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, []);
 
-  // Apply CSS custom properties and Tailwind dark class whenever theme changes
+  // Persist invoice designer studio & app layout locally
+  useEffect(() => {
+    saveInvoiceStudioConfig(invoiceStudio);
+    if (typeof document === 'undefined') return;
+    let styleEl = document.getElementById('kp-dynamic-page-style') as HTMLStyleElement | null;
+    if (!styleEl) {
+      styleEl = document.createElement('style');
+      styleEl.id = 'kp-dynamic-page-style';
+      document.head.appendChild(styleEl);
+    }
+    styleEl.textContent = buildDynamicPrintPageCss(invoiceStudio);
+  }, [invoiceStudio]);
+
+  useEffect(() => {
+    saveAppLayoutConfig(appLayout);
+  }, [appLayout]);
+
+  // Apply CSS custom properties and Tailwind dark class whenever theme or appLayout changes
   useEffect(() => {
     const root = document.documentElement;
     if (theme.darkMode) {
@@ -449,21 +510,40 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     } else {
       root.classList.remove('dark');
     }
+    const fontFamilyCss =
+      appLayout.fontFamily === 'system-ui'
+        ? "system-ui, -apple-system, 'Cairo', sans-serif"
+        : `'${appLayout.fontFamily}', 'Cairo', system-ui, sans-serif`;
+    const shadowCss =
+      appLayout.shadowStyle === 'none'
+        ? 'none'
+        : appLayout.shadowStyle === 'elevated'
+        ? '0 10px 26px rgba(15, 23, 42, 0.12)'
+        : '0 1px 3px rgba(15, 23, 42, 0.06)';
+
     root.style.setProperty('--kp-accent', theme.accentColor);
     root.style.setProperty('--kp-bg', theme.bgColor);
     root.style.setProperty('--kp-surface', theme.surfaceColor);
     root.style.setProperty('--kp-text', theme.textColor);
     root.style.setProperty('--kp-icon', theme.iconColor);
     root.style.setProperty('--kp-sidebar', theme.sidebarColor);
+    root.style.setProperty('--kp-sidebar-text', appLayout.sidebarTextColor || theme.textColor);
+    root.style.setProperty('--kp-border', appLayout.borderColor || (theme.darkMode ? '#1E293B' : '#E2E8F0'));
+    root.style.setProperty('--kp-radius', `${appLayout.cardRadiusPx}px`);
+    root.style.setProperty('--kp-shadow', shadowCss);
+    root.style.setProperty('--kp-font-family', fontFamilyCss);
     root.style.setProperty('--kp-font-size', `${theme.fontSize}px`);
     root.style.setProperty('--kp-icon-size', `${theme.iconSize || 18}px`);
     root.style.setProperty('--kp-text-align', theme.textAlign);
+    root.style.setProperty('--kp-success', appLayout.successColor || '#047857');
+    root.style.setProperty('--kp-danger', appLayout.dangerColor || '#BE123C');
+    root.style.setProperty('--kp-warning', appLayout.warningColor || '#B45309');
 
     const metaTheme = document.querySelector('meta[name="theme-color"]');
     if (metaTheme) {
       metaTheme.setAttribute('content', theme.accentColor);
     }
-  }, [theme]);
+  }, [theme, appLayout]);
 
   // Persist local snapshot for rock-solid offline stability
   useEffect(() => {
@@ -542,7 +622,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
 
       if (!options?.skipBackgroundPush && cfg.backgroundPushEnabled && cfg.backgroundPushTopic) {
-        void sendBackgroundPushNotification(cfg, event.title, event.message, event.alertType);
+        void sendBackgroundPushNotification(cfg, event.title, event.message, event.alertType).then(
+          (res) => setLastPushStatus(res)
+        );
       }
     },
     [theme.soundAlerts, theme.browserAlerts]
@@ -850,12 +932,25 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [triggerAlert]);
 
   const sendTestBackgroundPush = useCallback(async () => {
-    return sendBackgroundPushNotification(
+    const result = await sendBackgroundPushNotification(
       alarmSettingsRef.current,
       'اختبار إشعار مطبعة كريم',
       'إذا وصلك هذا الإشعار والتطبيق مغلق فالإعدادات تعمل بنجاح ✓',
       'attendance'
     );
+    setLastPushStatus(result);
+    return result;
+  }, []);
+
+  const verifyPushChannel = useCallback(async (topic?: string) => {
+    const target = topic ?? alarmSettingsRef.current.backgroundPushTopic;
+    return verifyBackgroundPushChannel(target);
+  }, []);
+
+  const openNewInvoice = useCallback(() => {
+    setOpenInvoiceId(null);
+    setActiveSection('invoice');
+    setNewInvoiceRequestSeq((prev) => prev + 1);
   }, []);
 
   const signInCloud = useCallback(async () => {
@@ -2741,9 +2836,27 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     persistThemeDebounced(fresh);
   }, [persistThemeDebounced]);
 
+  const updateInvoiceStudio = useCallback((patch: Partial<InvoiceStudioConfig>) => {
+    setInvoiceStudio((prev) => normalizeInvoiceStudioConfig({ ...prev, ...patch }));
+  }, []);
+
+  const resetInvoiceStudio = useCallback(() => {
+    setInvoiceStudio(normalizeInvoiceStudioConfig(DEFAULT_INVOICE_STUDIO));
+  }, []);
+
+  const updateAppLayout = useCallback((patch: Partial<AppLayoutConfig>) => {
+    setAppLayout((prev) => normalizeAppLayoutConfig({ ...prev, ...patch }));
+  }, []);
+
+  const resetAppLayout = useCallback(() => {
+    setAppLayout(normalizeAppLayoutConfig(DEFAULT_APP_LAYOUT));
+  }, []);
+
   const value: AppContextValue = {
     activeSection,
     setActiveSection,
+    newInvoiceRequestSeq,
+    openNewInvoice,
     user,
     authReady,
     cloudSynced,
@@ -2830,7 +2943,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     stopAlarm,
     testContinuousAlarm,
     sendTestBackgroundPush,
+    verifyPushChannel,
+    lastPushStatus,
     wakeLockActive,
+    invoiceStudio,
+    updateInvoiceStudio,
+    resetInvoiceStudio,
+    appLayout,
+    updateAppLayout,
+    resetAppLayout,
   };
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;

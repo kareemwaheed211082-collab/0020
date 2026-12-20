@@ -310,6 +310,59 @@ export function computeCashflowSummary(
   return { income, expense, net, count: filtered.length };
 }
 
+export interface DailyStatusSummary extends CashflowSummary {
+  dateStr: string;
+  isFreshDay: boolean;
+}
+
+/**
+ * Strictly computes today's status summary using exact YYYY-MM-DD equality.
+ * When a new calendar day starts, previous-day transactions never carry over
+ * and all counters automatically reset to 0.
+ */
+export function computeDailyStatusSummary(
+  transactions: Transaction[],
+  todayStr: string
+): DailyStatusSummary {
+  const cleanDate = String(todayStr || '').trim().slice(0, 10);
+  let income = 0;
+  let expense = 0;
+  let count = 0;
+
+  for (const t of transactions) {
+    if (String(t.dateStr || '').trim().slice(0, 10) !== cleanDate) continue;
+    const amt = Number(t.amount) || 0;
+    if (t.type === 'income') {
+      income += amt;
+    } else {
+      expense += amt;
+    }
+    count += 1;
+  }
+
+  income = Math.round(income * 100) / 100;
+  expense = Math.round(expense * 100) / 100;
+  const net = Math.round((income - expense) * 100) / 100;
+
+  return {
+    dateStr: cleanDate,
+    income,
+    expense,
+    net,
+    count,
+    isFreshDay: count === 0,
+  };
+}
+
+/**
+ * Returns true when the calendar day has rolled over to a new local date.
+ */
+export function hasDayChanged(previousDateStr: string, currentDateStr: string): boolean {
+  const prev = String(previousDateStr || '').trim().slice(0, 10);
+  const curr = String(currentDateStr || '').trim().slice(0, 10);
+  return Boolean(prev && curr && prev !== curr);
+}
+
 export function formatCurrency(amount: number): string {
   const safe = Number.isFinite(amount) ? amount : 0;
   return `${safe.toLocaleString('en-US', {

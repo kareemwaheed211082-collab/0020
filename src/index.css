@@ -8,10 +8,23 @@
   --kp-text: #0F172A;
   --kp-icon: #637EE7;
   --kp-sidebar: #FFFFFF;
+  --kp-sidebar-text: #0F172A;
+  --kp-border: #E2E8F0;
+  --kp-radius: 16px;
+  --kp-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
+  --kp-topbar-bg: '';
+  --kp-topbar-text: '';
+  --kp-topbar-border: '';
+  --kp-statusbar-bg: '';
+  --kp-statusbar-text: '';
+  --kp-success: #047857;
+  --kp-danger: #BE123C;
+  --kp-warning: #B45309;
+  --kp-font-family: 'Cairo', system-ui, -apple-system, sans-serif;
   --kp-font-size: 15px;
   --kp-icon-size: 18px;
   --kp-text-align: right;
-  font-family: 'Cairo', system-ui, -apple-system, sans-serif;
+  font-family: var(--kp-font-family);
 }
 
 .dark {
@@ -23,7 +36,7 @@ body {
   background-color: var(--kp-bg);
   color: var(--kp-text);
   font-size: var(--kp-font-size);
-  font-family: 'Cairo', system-ui, -apple-system, sans-serif;
+  font-family: var(--kp-font-family);
   -webkit-font-smoothing: antialiased;
   margin: 0;
   padding: 0;
@@ -37,6 +50,12 @@ body {
 .kp-app-surface {
   background-color: var(--kp-surface);
   color: var(--kp-text);
+  border-radius: var(--kp-radius);
+  box-shadow: var(--kp-shadow);
+}
+
+.kp-app-surface-border {
+  border-color: var(--kp-border);
 }
 
 .kp-app-bg {
@@ -46,7 +65,7 @@ body {
 
 .kp-sidebar-surface {
   background-color: var(--kp-sidebar);
-  color: var(--kp-text);
+  color: var(--kp-sidebar-text);
 }
 
 .kp-text-aligned {

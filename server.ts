@@ -9,8 +9,18 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT || 3000);
 const IS_PROD = process.env.NODE_ENV === 'production';
 const NTFY_ENDPOINT = 'https://ntfy.sh/';
-const PUSH_TOPIC_REGEX = /^[a-zA-Z0-9_-]{10,64}$/;
+const PUSH_TOPIC_REGEX = /^[a-zA-Z0-9_-]{8,64}$/;
 const ALLOWED_ALERT_TYPES = new Set(['attendance', 'advance', 'expense', 'income']);
+
+function sanitizePushTopic(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  let value = raw.trim();
+  value = value.replace(/^https?:\/\/(?:www\.)?ntfy\.sh\/?/i, '');
+  value = value.replace(/^ntfy\.sh\/?/i, '');
+  value = value.split(/[?#]/)[0].trim();
+  value = value.replace(/^\/+|\/+$/g, '');
+  return value.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+}
 
 // Lightweight in-memory per-IP rate limiter for push notifications
 const RATE_WINDOW_MS = 60_000;
@@ -61,6 +71,79 @@ async function createServer() {
   });
 
   /**
+   * Verifies that a private ntfy.sh topic is reachable and reports recent messages
+   * so owners can diagnose why a phone did or did not receive an alert.
+   */
+  app.get('/api/push/verify', async (req: Request, res: Response) => {
+    const topic = sanitizePushTopic(req.query.topic);
+    if (!PUSH_TOPIC_REGEX.test(topic)) {
+      res.status(400).json({ error: 'رمز القناة غير صالح (8 إلى 64 حرفاً أو رقماً إنجليزياً).' });
+      return;
+    }
+
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 8000);
+      const upstream = await fetch(`${NTFY_ENDPOINT}${encodeURIComponent(topic)}/json?poll=1`, {
+        method: 'GET',
+        signal: controller.signal,
+      });
+      clearTimeout(timeout);
+
+      if (!upstream.ok) {
+        res.status(502).json({
+          error:
+            upstream.status === 429
+              ? 'تجاوزت الحد المؤقت لخدمة ntfy، انتظر دقيقة ثم أعد المحاولة.'
+              : `تعذر فحص القناة (رمز ${upstream.status}).`,
+        });
+        return;
+      }
+
+      const rawText = await upstream.text();
+      const lines = rawText
+        .split('\n')
+        .map((line) => line.trim())
+        .filter(Boolean);
+
+      const messages: Array<{ id?: string; time?: number; title?: string; message?: string }> = [];
+      for (const line of lines) {
+        try {
+          const parsed = JSON.parse(line) as {
+            event?: string;
+            id?: string;
+            time?: number;
+            title?: string;
+            message?: string;
+          };
+          if (parsed.event === 'message') {
+            messages.push({
+              id: parsed.id,
+              time: parsed.time,
+              title: parsed.title,
+              message: parsed.message,
+            });
+          }
+        } catch {
+          // Ignore malformed keepalive lines
+        }
+      }
+
+      const latest = messages.length > 0 ? messages[messages.length - 1] : null;
+      res.json({
+        ok: true,
+        topic,
+        channelUrl: `${NTFY_ENDPOINT}${topic}`,
+        messageCount: messages.length,
+        latestTime: latest?.time || null,
+        latestTitle: latest?.title || null,
+      });
+    } catch {
+      res.status(502).json({ error: 'انتهت مهلة الاتصال بخدمة ntfy للتحقق من القناة.' });
+    }
+  });
+
+  /**
    * Server-side proxy to deliver real UTF-8 Arabic urgent push notifications
    * to phones via ntfy.sh without hitting browser CORS/403 restrictions.
    */
@@ -72,7 +155,7 @@ async function createServer() {
     }
 
     const body = (req.body || {}) as Record<string, unknown>;
-    const topic = typeof body.topic === 'string' ? body.topic.trim() : '';
+    const topic = sanitizePushTopic(body.topic);
     const title = typeof body.title === 'string' ? body.title.trim().slice(0, 150) : '';
     const message = typeof body.message === 'string' ? body.message.trim().slice(0, 400) : '';
     const alertType =
@@ -81,7 +164,7 @@ async function createServer() {
         : 'income';
 
     if (!PUSH_TOPIC_REGEX.test(topic)) {
-      res.status(400).json({ error: 'رمز القناة الخاصة غير صالح (يجب أن يكون 10 إلى 64 حرفاً أو رقماً إنجليزياً).' });
+      res.status(400).json({ error: 'رمز القناة الخاصة غير صالح (يجب أن يكون 8 إلى 64 حرفاً أو رقماً إنجليزياً).' });
       return;
     }
     if (!title || !message) {
@@ -94,12 +177,16 @@ async function createServer() {
       const timeout = setTimeout(() => controller.abort(), 8000);
       const upstream = await fetch(NTFY_ENDPOINT, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          Accept: 'application/json',
+        },
         body: JSON.stringify({
           topic,
           title,
           message,
           priority: 5,
+          markdown: false,
           tags: getAlertTags(alertType),
         }),
         signal: controller.signal,
@@ -107,11 +194,29 @@ async function createServer() {
       clearTimeout(timeout);
 
       if (!upstream.ok) {
-        res.status(502).json({ error: 'تعذر توصيل الإشعار عبر خدمة الدفع الفوري، حاول مرة أخرى.' });
+        const errBody = await upstream.text().catch(() => '');
+        res.status(502).json({
+          error:
+            upstream.status === 429
+              ? 'وصلت للحد اليومي أو المؤقت في خدمة ntfy المجانية — جرّب الانتظار أو تغيير رمز القناة.'
+              : `تعذر توصيل الإشعار عبر خدمة ntfy (رمز ${upstream.status})${errBody ? `: ${errBody.slice(0, 90)}` : ''}`,
+        });
         return;
       }
 
-      res.json({ ok: true });
+      const data = (await upstream.json().catch(() => ({}))) as {
+        id?: string;
+        topic?: string;
+        time?: number;
+      };
+
+      res.json({
+        ok: true,
+        id: data.id || null,
+        topic: data.topic || topic,
+        time: data.time || Math.floor(Date.now() / 1000),
+        channelUrl: `${NTFY_ENDPOINT}${data.topic || topic}`,
+      });
     } catch {
       res.status(502).json({ error: 'انتهت مهلة الاتصال بخدمة الإشعارات الفورية.' });
     }
@@ -120,9 +225,34 @@ async function createServer() {
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        ws: false,
+      },
       appType: 'spa',
     });
+
+    // Vite 8 injects a WebSocket connect call inside /@vite/client even when
+    // hmr: false & ws: false are set in middleware mode. Short-circuit the
+    // socket connect in dev preview while preserving all other client helpers.
+    app.get('/@vite/client', async (_req: Request, res: Response, next) => {
+      try {
+        const result = await vite.transformRequest('/@vite/client');
+        if (!result?.code) {
+          next();
+          return;
+        }
+        const patched = result.code
+          .replace('async connect(handlers) {', 'async connect(_handlers) { return;')
+          .replace('async disconnect() {', 'async disconnect() { return;')
+          .replace('wsTransport.send(data);', 'return;');
+        res.type('application/javascript').send(patched);
+      } catch (err) {
+        next(err);
+      }
+    });
+
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');

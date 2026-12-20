@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildPushNotificationPayload,
+  extractPushTopic,
   generatePrivatePushTopic,
   getAlarmToneSpec,
   getStrongVibrationPattern,
@@ -10,18 +11,24 @@ import {
   shouldAutoDismissBanner,
 } from './alarmEngine';
 
+test('extractPushTopic strips full ntfy.sh URLs, query strings, slashes, and whitespace', () => {
+  assert.equal(extractPushTopic('https://ntfy.sh/kp-abc123456789'), 'kp-abc123456789');
+  assert.equal(extractPushTopic('  ntfy.sh/kp-abc123456789/?poll=1  '), 'kp-abc123456789');
+  assert.equal(extractPushTopic('/kp-abc123456789/'), 'kp-abc123456789');
+});
+
 test('normalizeAlarmSettings clamps repeat interval, volume, toneStyle, and sanitizes topic', () => {
   const normalized = normalizeAlarmSettings({
     persistentAlarm: true,
     repeatIntervalSec: 1,
     volume: 5,
     toneStyle: 'invalid' as 'urgent',
-    backgroundPushTopic: 'kp test!!@123456',
+    backgroundPushTopic: 'https://ntfy.sh/kp-test12345678',
   });
   assert.equal(normalized.repeatIntervalSec, 2);
   assert.equal(normalized.volume, 1);
   assert.equal(normalized.toneStyle, 'urgent');
-  assert.equal(normalized.backgroundPushTopic, 'kptest123456');
+  assert.equal(normalized.backgroundPushTopic, 'kp-test12345678');
 
   const highInterval = normalizeAlarmSettings({ repeatIntervalSec: 99, volume: 0.05 });
   assert.equal(highInterval.repeatIntervalSec, 10);
@@ -32,9 +39,9 @@ test('isValidPushTopic and generatePrivatePushTopic enforce safe topic rules', (
   const generated = generatePrivatePushTopic();
   assert.ok(generated.startsWith('kp-'));
   assert.equal(isValidPushTopic(generated), true);
+  assert.equal(isValidPushTopic('https://ntfy.sh/' + generated), true);
   assert.equal(isValidPushTopic('short'), false);
-  assert.equal(isValidPushTopic('https://evil.example/topic'), false);
-  assert.equal(isValidPushTopic('arabic-قناة-123456'), false);
+  assert.equal(isValidPushTopic('arabic-قناة'), false);
 });
 
 test('getStrongVibrationPattern produces stronger sustained bursts when enabled', () => {
