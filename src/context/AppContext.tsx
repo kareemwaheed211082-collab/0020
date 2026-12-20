@@ -41,7 +41,9 @@ import type {
   Transaction,
 } from '../types';
 import {
+  buildInvoiceDataFingerprint,
   calculateLateMinutes,
+  findDuplicateInvoice,
   findUnlinkedPaidInvoices,
   generateId,
   getCurrentTimeHHMM,
@@ -64,10 +66,22 @@ import {
 } from '../utils/excelParsers';
 import {
   consumeQueuedSeenAlertIds,
-  playAlertTone,
   sendBrowserNotification,
-  triggerVibration,
 } from '../utils/notifications';
+import {
+  loadAlarmSettings,
+  normalizeAlarmSettings,
+  releaseWakeLock,
+  requestWakeLock,
+  saveAlarmSettings,
+  sendBackgroundPushNotification,
+  shouldAutoDismissBanner,
+  startRepeatingAlarm,
+  stopRepeatingAlarm,
+  subscribeRingingAlarms,
+  unlockAlarmAudio,
+  type AlarmSettings,
+} from '../utils/alarmEngine';
 import {
   createSeedData,
   DARK_THEME_DEFAULTS,
@@ -178,6 +192,10 @@ export interface SaveInvoicePayload {
   notes?: string;
 }
 
+export type SaveInvoiceResult =
+  | { status: 'saved'; invoice: Invoice }
+  | { status: 'duplicate'; existingInvoice: Invoice | null; reason: 'number' | 'content' | 'in_flight' };
+
 export interface AppContextValue {
   // Navigation & Auth
   activeSection: NavSection;
@@ -247,7 +265,7 @@ export interface AppContextValue {
   ) => Promise<{ created: number; updated: number; skipped: number }>;
 
   // Mutations — Invoices & Cashflow
-  saveInvoice: (payload: SaveInvoicePayload) => Promise<Invoice>;
+  saveInvoice: (payload: SaveInvoicePayload) => Promise<SaveInvoiceResult>;
   deleteInvoice: (invoiceId: string) => Promise<void>;
   collectInvoiceRemaining: (invoiceId: string, amount?: number) => Promise<void>;
   linkInvoiceToAccounts: (invoiceId: string) => Promise<void>;
@@ -297,6 +315,16 @@ export interface AppContextValue {
   markAlertSeen: (id: string, seen?: boolean) => Promise<void>;
   markAllAlertsSeen: () => Promise<void>;
   unseenAlertsCount: number;
+
+  // Persistent Repeating Alarm & Closed-App Push
+  alarmSettings: AlarmSettings;
+  updateAlarmSettings: (patch: Partial<AlarmSettings>) => void;
+  ringingAlertIds: string[];
+  isAlarmRinging: boolean;
+  stopAlarm: (alertId?: string) => void;
+  testContinuousAlarm: () => Promise<void>;
+  sendTestBackgroundPush: () => Promise<{ ok: boolean; error?: string }>;
+  wakeLockActive: boolean;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -335,6 +363,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [showQuickAdvance, setShowQuickAdvance] = useState(false);
   const [showQuickCheckOut, setShowQuickCheckOut] = useState(false);
   const [openInvoiceId, setOpenInvoiceId] = useState<string | null>(null);
+  const [alarmSettings, setAlarmSettings] = useState<AlarmSettings>(() => loadAlarmSettings());
+  const [ringingAlertIds, setRingingAlertIds] = useState<string[]>([]);
+  const [wakeLockActive, setWakeLockActive] = useState(false);
 
   const bannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const seenAlertIdsRef = useRef<Set<string>>(new Set(init.alerts.map((a) => a.id)));
@@ -344,6 +375,60 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const cloudTxIdsRef = useRef<Set<string>>(new Set());
   const cloudAdvIdsRef = useRef<Set<string>>(new Set());
   const reconciledKeyRef = useRef<string>('');
+  const invoicesRef = useRef<Invoice[]>(init.invoices);
+  const inFlightInvoiceKeysRef = useRef<Set<string>>(new Set());
+  const alarmSettingsRef = useRef<AlarmSettings>(alarmSettings);
+
+  useEffect(() => {
+    alarmSettingsRef.current = alarmSettings;
+    saveAlarmSettings(alarmSettings);
+  }, [alarmSettings]);
+
+  // Subscribe to active ringing alarm IDs
+  useEffect(() => subscribeRingingAlarms(setRingingAlertIds), []);
+
+  // Unlock Web Audio on first user interaction so loud alarms work reliably on phones
+  useEffect(() => {
+    const handleUnlock = () => unlockAlarmAudio();
+    window.addEventListener('pointerdown', handleUnlock, { once: true, passive: true });
+    window.addEventListener('keydown', handleUnlock, { once: true, passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', handleUnlock);
+      window.removeEventListener('keydown', handleUnlock);
+    };
+  }, []);
+
+  // Manage optional Screen Wake Lock for always-on counter/shop phone
+  useEffect(() => {
+    let active = true;
+    const syncWakeLock = async () => {
+      if (alarmSettings.keepScreenAwake) {
+        const ok = await requestWakeLock();
+        if (active) setWakeLockActive(ok);
+      } else {
+        await releaseWakeLock();
+        if (active) setWakeLockActive(false);
+      }
+    };
+    void syncWakeLock();
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible' && alarmSettingsRef.current.keepScreenAwake) {
+        void requestWakeLock().then((ok) => {
+          if (active) setWakeLockActive(ok);
+        });
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      active = false;
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [alarmSettings.keepScreenAwake]);
+
+  useEffect(() => {
+    invoicesRef.current = invoices;
+  }, [invoices]);
 
   const todayStr = getLocalDateStr(now);
   const monthKey = getMonthKey(now);
@@ -432,29 +517,50 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const showHighAlert = useCallback(
-    (event: AlertEvent) => {
+    (event: AlertEvent, options?: { skipBackgroundPush?: boolean }) => {
+      const cfg = alarmSettingsRef.current;
       setActiveBanner(event);
-      if (bannerTimerRef.current) clearTimeout(bannerTimerRef.current);
-      bannerTimerRef.current = setTimeout(() => {
-        setActiveBanner(null);
-      }, 12000);
-
-      if (theme.soundAlerts) {
-        playAlertTone(event.alertType);
+      if (bannerTimerRef.current) {
+        clearTimeout(bannerTimerRef.current);
+        bannerTimerRef.current = null;
       }
-      triggerVibration();
+
+      if (shouldAutoDismissBanner(cfg.persistentAlarm)) {
+        bannerTimerRef.current = setTimeout(() => {
+          setActiveBanner(null);
+        }, 12000);
+      }
+
+      startRepeatingAlarm(event.id, event.alertType, cfg, theme.soundAlerts);
+
       if (theme.browserAlerts) {
         void sendBrowserNotification(event.title, event.message, {
           alertId: event.id,
           alertType: event.alertType,
+          strongVibration: cfg.strongVibration,
         });
+      }
+
+      if (!options?.skipBackgroundPush && cfg.backgroundPushEnabled && cfg.backgroundPushTopic) {
+        void sendBackgroundPushNotification(cfg, event.title, event.message, event.alertType);
       }
     },
     [theme.soundAlerts, theme.browserAlerts]
   );
 
+  const stopAlarm = useCallback((alertId?: string) => {
+    stopRepeatingAlarm(alertId);
+  }, []);
+
   const dismissBanner = useCallback(() => {
-    setActiveBanner(null);
+    setActiveBanner((cur) => {
+      if (cur?.id) stopRepeatingAlarm(cur.id);
+      return null;
+    });
+  }, []);
+
+  const updateAlarmSettings = useCallback((patch: Partial<AlarmSettings>) => {
+    setAlarmSettings((prev) => normalizeAlarmSettings({ ...prev, ...patch }));
   }, []);
 
   // Live Firestore real-time listeners when authenticated
@@ -516,8 +622,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     });
     listen<Invoice>('invoices', setInvoices, 150, (items) => {
       if (items.length > 0) {
-        items.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-        setInvoices(items);
+        const seen = new Set<string>();
+        const unique = items.filter((inv) => {
+          if (seen.has(inv.id)) return false;
+          seen.add(inv.id);
+          return true;
+        });
+        unique.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+        invoicesRef.current = unique;
+        setInvoices(unique);
       }
     });
     listen<Transaction>('transactions', setTransactions, 200, (items) => {
@@ -552,7 +665,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         for (const a of items) {
           if (!seenAlertIdsRef.current.has(a.id)) {
             seenAlertIdsRef.current.add(a.id);
-            showHighAlert(a);
+            showHighAlert(a, { skipBackgroundPush: true });
           }
         }
       }
@@ -598,13 +711,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [rawCustomers]
   );
 
-  const nextInvoiceNumber = useMemo(
-    () => `KP-${nextInvoiceSeq}`,
-    [nextInvoiceSeq]
-  );
+  const nextInvoiceNumber = useMemo(() => {
+    const maxFromInvoices = invoices.reduce((max, inv) => {
+      const digits = Number(String(inv.invoiceNumber || '').replace(/\D/g, ''));
+      return Number.isFinite(digits) && digits > max ? digits : max;
+    }, 1000);
+    return `KP-${Math.max(nextInvoiceSeq, maxFromInvoices + 1)}`;
+  }, [nextInvoiceSeq, invoices]);
 
   const markAlertSeen = useCallback(async (id: string, seen = true) => {
     const seenAt = seen ? new Date().toISOString() : '';
+    if (seen) {
+      stopRepeatingAlarm(id);
+    }
     setAlerts((prev) =>
       prev.map((a) => (a.id === id ? { ...a, seen, seenAt: seen ? seenAt : undefined } : a))
     );
@@ -624,12 +743,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const markAllAlertsSeen = useCallback(async () => {
+    stopRepeatingAlarm();
     const seenAt = new Date().toISOString();
     const unseenIds = alerts.filter((a) => !a.seen).map((a) => a.id);
-    if (unseenIds.length === 0) return;
-
     setAlerts((prev) => prev.map((a) => (a.seen ? a : { ...a, seen: true, seenAt })));
     setActiveBanner(null);
+    if (unseenIds.length === 0) return;
 
     const ownerId = auth.currentUser?.uid;
     if (ownerId) {
@@ -660,10 +779,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
     const handleMessage = (event: MessageEvent) => {
       const data = event.data as { type?: string; alertId?: string } | undefined;
-      if (!data?.type || !data.alertId) return;
-      if (data.type === 'ALERT_MARK_SEEN') {
+      if (!data?.type) return;
+      if (data.type === 'STOP_ALARM') {
+        stopRepeatingAlarm(data.alertId || undefined);
+      } else if (data.type === 'ALERT_MARK_SEEN' && data.alertId) {
         void markAlertSeen(data.alertId, true);
-      } else if (data.type === 'ALERT_OPENED') {
+      } else if (data.type === 'ALERT_OPENED' && data.alertId) {
         const found = alerts.find((a) => a.id === data.alertId);
         if (found) setActiveBanner(found);
       }
@@ -717,6 +838,25 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     },
     [showHighAlert]
   );
+
+  const testContinuousAlarm = useCallback(async () => {
+    unlockAlarmAudio();
+    await triggerAlert(
+      'اختبار الرنين والاهتزاز المستمر',
+      'سيستمر الصوت والاهتزاز دون توقف حتى تضغط «إيقاف الصوت (شوفتها)».',
+      'attendance',
+      false
+    );
+  }, [triggerAlert]);
+
+  const sendTestBackgroundPush = useCallback(async () => {
+    return sendBackgroundPushNotification(
+      alarmSettingsRef.current,
+      'اختبار إشعار مطبعة كريم',
+      'إذا وصلك هذا الإشعار والتطبيق مغلق فالإعدادات تعمل بنجاح ✓',
+      'attendance'
+    );
+  }, []);
 
   const signInCloud = useCallback(async () => {
     setSyncBusy(true);
@@ -1306,182 +1446,245 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [rawCustomers, updateCustomer, addTransaction]
   );
 
-  // --- Save Invoice (auto-creates/updates customer + debt + today income!) ---
+  // --- Save Invoice (strict duplicate prevention + auto-creates/updates customer + debt + income!) ---
   const saveInvoice = useCallback(
-    async (payload: SaveInvoicePayload): Promise<Invoice> => {
+    async (payload: SaveInvoicePayload): Promise<SaveInvoiceResult> => {
       const cleanName = payload.customerName.trim() || 'عميل نقدي';
-      const nowIso = new Date().toISOString();
-      const invId = payload.id || generateId('inv');
+      const cleanInvoiceNumber = payload.invoiceNumber.trim();
+      const cleanItems = sanitizeInvoiceItems(payload.items.slice(0, 50));
+      const cleanDeliveryFee = payload.hasDelivery ? Math.max(0, Number(payload.deliveryFee) || 0) : 0;
 
-      // Find existing customer by ID or exact Arabic name or phone
-      let customer =
-        rawCustomers.find((c) => payload.customerId && c.id === payload.customerId) ||
-        rawCustomers.find((c) => c.name.trim() === cleanName) ||
-        rawCustomers.find(
-          (c) => payload.customerPhone.trim() && c.phone.trim() === payload.customerPhone.trim()
-        );
+      const candidateSigInput = {
+        customerName: cleanName,
+        customerPhone: payload.customerPhone.trim(),
+        customerType: payload.customerType,
+        dateStr: payload.dateStr,
+        discount: payload.discount,
+        hasDelivery: Boolean(payload.hasDelivery),
+        deliveryFee: cleanDeliveryFee,
+        total: payload.total,
+        paid: payload.paid,
+        items: cleanItems,
+      };
 
-      let customerId: string;
-      if (customer) {
-        customerId = customer.id;
-        const updatedCustomer: Customer = {
-          ...customer,
-          name: cleanName,
-          phone: payload.customerPhone.trim() || customer.phone,
-          address: payload.customerAddress.trim() || customer.address,
-          type: payload.customerType,
-          invoiceCount: customer.invoiceCount + 1,
-          debt: Math.round((customer.debt + payload.remaining) * 100) / 100,
-          totalSpent: Math.round((customer.totalSpent + payload.total) * 100) / 100,
-          updatedAt: nowIso,
+      const numLockKey = `num:${cleanInvoiceNumber.toLowerCase()}`;
+      const contentLockKey = `sig:${buildInvoiceDataFingerprint(candidateSigInput)}`;
+
+      if (
+        (cleanInvoiceNumber && inFlightInvoiceKeysRef.current.has(numLockKey)) ||
+        inFlightInvoiceKeysRef.current.has(contentLockKey)
+      ) {
+        return { status: 'duplicate', existingInvoice: null, reason: 'in_flight' };
+      }
+
+      const duplicate = findDuplicateInvoice(invoicesRef.current, {
+        ...candidateSigInput,
+        invoiceNumber: cleanInvoiceNumber,
+      });
+
+      if (duplicate) {
+        const dupMsg =
+          duplicate.reason === 'number'
+            ? `رقم الفاتورة (${cleanInvoiceNumber}) مسجل مسبقاً — لم يتم حفظها مرتين.`
+            : `هذه الفاتورة مسجلة بالفعل بنفس البيانات برقم (${duplicate.invoice.invoiceNumber}) — لم يتم حفظها مرتين.`;
+        void triggerAlert('منع تكرار الفاتورة', dupMsg, 'expense', false);
+        return {
+          status: 'duplicate',
+          existingInvoice: duplicate.invoice,
+          reason: duplicate.reason,
         };
-        setRawCustomers((prev) =>
-          prev.map((c) => (c.id === customerId ? updatedCustomer : c))
-        );
-        const ownerId = auth.currentUser?.uid;
-        if (ownerId) {
-          try {
-            await updateDoc(doc(db, 'users', ownerId, 'customers', customerId), {
-              name: updatedCustomer.name.slice(0, 150),
-              phone: updatedCustomer.phone.slice(0, 40),
-              address: updatedCustomer.address.slice(0, 300),
-              type: updatedCustomer.type,
-              invoiceCount: updatedCustomer.invoiceCount,
-              debt: updatedCustomer.debt,
-              totalSpent: updatedCustomer.totalSpent,
-              updatedAt: serverTimestamp(),
-            });
-          } catch (error) {
-            handleFirestoreError(error, OperationType.UPDATE, `users/${ownerId}/customers/${customerId}`);
-          }
-        }
-      } else {
-        customerId = generateId('cust');
-        const newCust: Customer = {
-          id: customerId,
-          name: cleanName,
-          phone: payload.customerPhone.trim(),
-          address: payload.customerAddress.trim(),
-          type: payload.customerType,
-          invoiceCount: 1,
-          debt: Math.max(0, payload.remaining),
-          totalSpent: Math.max(0, payload.total),
+      }
+
+      if (cleanInvoiceNumber) inFlightInvoiceKeysRef.current.add(numLockKey);
+      inFlightInvoiceKeysRef.current.add(contentLockKey);
+
+      try {
+        const nowIso = new Date().toISOString();
+        const invId = payload.id || generateId('inv');
+
+        const invoiceRecord: Invoice = {
+          id: invId,
+          invoiceNumber: cleanInvoiceNumber,
+          customerId: '',
+          customerName: cleanName,
+          customerPhone: payload.customerPhone.trim(),
+          customerAddress: payload.customerAddress.trim(),
+          customerType: payload.customerType,
+          sellerName: payload.sellerName.trim(),
+          items: cleanItems,
+          subtotal: payload.subtotal,
+          discount: payload.discount,
+          hasDelivery: Boolean(payload.hasDelivery),
+          deliveryZoneId: payload.deliveryZoneId || '',
+          deliveryZoneName: payload.deliveryZoneName || '',
+          deliveryFee: cleanDeliveryFee,
+          courierId: payload.courierId || '',
+          courierName: payload.courierName || '',
+          courierPhone: payload.courierPhone || '',
+          total: payload.total,
+          paid: payload.paid,
+          remaining: payload.remaining,
+          dateStr: payload.dateStr,
+          notes: payload.notes || '',
           createdAt: nowIso,
           updatedAt: nowIso,
         };
-        setRawCustomers((prev) => [...prev, newCust]);
+
+        // Eagerly register invoice in ref before any await so rapid calls can never slip past
+        invoicesRef.current = [invoiceRecord, ...invoicesRef.current.filter((i) => i.id !== invId)];
+
+        // Find existing customer by ID or exact Arabic name or phone
+        const customer =
+          rawCustomers.find((c) => payload.customerId && c.id === payload.customerId) ||
+          rawCustomers.find((c) => c.name.trim() === cleanName) ||
+          rawCustomers.find(
+            (c) => payload.customerPhone.trim() && c.phone.trim() === payload.customerPhone.trim()
+          );
+
+        let customerId: string;
+        if (customer) {
+          customerId = customer.id;
+          invoiceRecord.customerId = customerId;
+          const updatedCustomer: Customer = {
+            ...customer,
+            name: cleanName,
+            phone: payload.customerPhone.trim() || customer.phone,
+            address: payload.customerAddress.trim() || customer.address,
+            type: payload.customerType,
+            invoiceCount: customer.invoiceCount + 1,
+            debt: Math.round((customer.debt + payload.remaining) * 100) / 100,
+            totalSpent: Math.round((customer.totalSpent + payload.total) * 100) / 100,
+            updatedAt: nowIso,
+          };
+          setRawCustomers((prev) =>
+            prev.map((c) => (c.id === customerId ? updatedCustomer : c))
+          );
+          const ownerId = auth.currentUser?.uid;
+          if (ownerId) {
+            try {
+              await updateDoc(doc(db, 'users', ownerId, 'customers', customerId), {
+                name: updatedCustomer.name.slice(0, 150),
+                phone: updatedCustomer.phone.slice(0, 40),
+                address: updatedCustomer.address.slice(0, 300),
+                type: updatedCustomer.type,
+                invoiceCount: updatedCustomer.invoiceCount,
+                debt: updatedCustomer.debt,
+                totalSpent: updatedCustomer.totalSpent,
+                updatedAt: serverTimestamp(),
+              });
+            } catch (error) {
+              handleFirestoreError(error, OperationType.UPDATE, `users/${ownerId}/customers/${customerId}`);
+            }
+          }
+        } else {
+          customerId = generateId('cust');
+          invoiceRecord.customerId = customerId;
+          const newCust: Customer = {
+            id: customerId,
+            name: cleanName,
+            phone: payload.customerPhone.trim(),
+            address: payload.customerAddress.trim(),
+            type: payload.customerType,
+            invoiceCount: 1,
+            debt: Math.max(0, payload.remaining),
+            totalSpent: Math.max(0, payload.total),
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          };
+          setRawCustomers((prev) => [...prev, newCust]);
+          const ownerId = auth.currentUser?.uid;
+          if (ownerId) {
+            try {
+              await setDoc(doc(db, 'users', ownerId, 'customers', customerId), {
+                name: newCust.name.slice(0, 150),
+                phone: newCust.phone.slice(0, 40),
+                address: newCust.address.slice(0, 300),
+                type: newCust.type,
+                invoiceCount: 1,
+                debt: newCust.debt,
+                totalSpent: newCust.totalSpent,
+                ownerId,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+            } catch (error) {
+              handleFirestoreError(error, OperationType.CREATE, `users/${ownerId}/customers/${customerId}`);
+            }
+          }
+        }
+
+        setInvoices((prev) => {
+          const next = [invoiceRecord, ...prev.filter((i) => i.id !== invId)];
+          invoicesRef.current = next;
+          return next;
+        });
+        const parsedSeq = Number(cleanInvoiceNumber.replace(/\D/g, ''));
+        setNextInvoiceSeq((s) =>
+          Number.isFinite(parsedSeq) && parsedSeq >= s ? parsedSeq + 1 : s + 1
+        );
+
         const ownerId = auth.currentUser?.uid;
         if (ownerId) {
           try {
-            await setDoc(doc(db, 'users', ownerId, 'customers', customerId), {
-              name: newCust.name.slice(0, 150),
-              phone: newCust.phone.slice(0, 40),
-              address: newCust.address.slice(0, 300),
-              type: newCust.type,
-              invoiceCount: 1,
-              debt: newCust.debt,
-              totalSpent: newCust.totalSpent,
+            await setDoc(doc(db, 'users', ownerId, 'invoices', invId), {
+              invoiceNumber: invoiceRecord.invoiceNumber.slice(0, 60),
+              customerId: invoiceRecord.customerId,
+              customerName: invoiceRecord.customerName.slice(0, 150),
+              customerPhone: invoiceRecord.customerPhone.slice(0, 40),
+              customerAddress: invoiceRecord.customerAddress.slice(0, 300),
+              customerType: invoiceRecord.customerType,
+              sellerName: invoiceRecord.sellerName.slice(0, 120),
+              items: cleanItems,
+              subtotal: invoiceRecord.subtotal,
+              discount: invoiceRecord.discount,
+              hasDelivery: Boolean(invoiceRecord.hasDelivery),
+              ...(invoiceRecord.deliveryZoneId ? { deliveryZoneId: invoiceRecord.deliveryZoneId.slice(0, 128) } : {}),
+              ...(invoiceRecord.deliveryZoneName ? { deliveryZoneName: invoiceRecord.deliveryZoneName.slice(0, 120) } : {}),
+              deliveryFee: invoiceRecord.deliveryFee || 0,
+              ...(invoiceRecord.courierId ? { courierId: invoiceRecord.courierId.slice(0, 128) } : {}),
+              ...(invoiceRecord.courierName ? { courierName: invoiceRecord.courierName.slice(0, 120) } : {}),
+              ...(invoiceRecord.courierPhone ? { courierPhone: invoiceRecord.courierPhone.slice(0, 40) } : {}),
+              total: invoiceRecord.total,
+              paid: invoiceRecord.paid,
+              remaining: invoiceRecord.remaining,
+              dateStr: invoiceRecord.dateStr,
+              notes: (invoiceRecord.notes || '').slice(0, 500),
               ownerId,
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
             });
           } catch (error) {
-            handleFirestoreError(error, OperationType.CREATE, `users/${ownerId}/customers/${customerId}`);
+            // Do not abort recording income in accounts if cloud write hits a transient/rule error
+            console.error('Failed to persist invoice to cloud:', error);
           }
         }
-      }
 
-      const cleanItems = sanitizeInvoiceItems(payload.items.slice(0, 50));
-
-      const invoiceRecord: Invoice = {
-        id: invId,
-        invoiceNumber: payload.invoiceNumber,
-        customerId,
-        customerName: cleanName,
-        customerPhone: payload.customerPhone.trim(),
-        customerAddress: payload.customerAddress.trim(),
-        customerType: payload.customerType,
-        sellerName: payload.sellerName.trim(),
-        items: cleanItems,
-        subtotal: payload.subtotal,
-        discount: payload.discount,
-        hasDelivery: Boolean(payload.hasDelivery),
-        deliveryZoneId: payload.deliveryZoneId || '',
-        deliveryZoneName: payload.deliveryZoneName || '',
-        deliveryFee: payload.hasDelivery ? Math.max(0, Number(payload.deliveryFee) || 0) : 0,
-        courierId: payload.courierId || '',
-        courierName: payload.courierName || '',
-        courierPhone: payload.courierPhone || '',
-        total: payload.total,
-        paid: payload.paid,
-        remaining: payload.remaining,
-        dateStr: payload.dateStr,
-        notes: payload.notes || '',
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      };
-
-      setInvoices((prev) => [invoiceRecord, ...prev.filter((i) => i.id !== invId)]);
-      setNextInvoiceSeq((s) => s + 1);
-
-      const ownerId = auth.currentUser?.uid;
-      if (ownerId) {
-        try {
-          await setDoc(doc(db, 'users', ownerId, 'invoices', invId), {
-            invoiceNumber: invoiceRecord.invoiceNumber.slice(0, 60),
-            customerId: invoiceRecord.customerId,
-            customerName: invoiceRecord.customerName.slice(0, 150),
-            customerPhone: invoiceRecord.customerPhone.slice(0, 40),
-            customerAddress: invoiceRecord.customerAddress.slice(0, 300),
-            customerType: invoiceRecord.customerType,
-            sellerName: invoiceRecord.sellerName.slice(0, 120),
-            items: cleanItems,
-            subtotal: invoiceRecord.subtotal,
-            discount: invoiceRecord.discount,
-            hasDelivery: Boolean(invoiceRecord.hasDelivery),
-            ...(invoiceRecord.deliveryZoneId ? { deliveryZoneId: invoiceRecord.deliveryZoneId.slice(0, 128) } : {}),
-            ...(invoiceRecord.deliveryZoneName ? { deliveryZoneName: invoiceRecord.deliveryZoneName.slice(0, 120) } : {}),
-            deliveryFee: invoiceRecord.deliveryFee || 0,
-            ...(invoiceRecord.courierId ? { courierId: invoiceRecord.courierId.slice(0, 128) } : {}),
-            ...(invoiceRecord.courierName ? { courierName: invoiceRecord.courierName.slice(0, 120) } : {}),
-            ...(invoiceRecord.courierPhone ? { courierPhone: invoiceRecord.courierPhone.slice(0, 40) } : {}),
-            total: invoiceRecord.total,
-            paid: invoiceRecord.paid,
-            remaining: invoiceRecord.remaining,
-            dateStr: invoiceRecord.dateStr,
-            notes: (invoiceRecord.notes || '').slice(0, 500),
-            ownerId,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
+        if (payload.paid > 0) {
+          await addTransaction({
+            type: 'income',
+            category: 'مبيعات فاتورة',
+            amount: payload.paid,
+            description: `فاتورة رقم ${cleanInvoiceNumber} - ${cleanName}${
+              invoiceRecord.hasDelivery && invoiceRecord.deliveryZoneName
+                ? ` (توصيل: ${invoiceRecord.deliveryZoneName})`
+                : ''
+            }`,
+            dateStr: payload.dateStr,
+            referenceId: invId,
           });
-        } catch (error) {
-          // Do not abort recording income in accounts if cloud write hits a transient/rule error
-          console.error('Failed to persist invoice to cloud:', error);
+        } else {
+          await triggerAlert(
+            'تم حفظ فاتورة آجلة',
+            `فاتورة ${cleanInvoiceNumber} للعميل ${cleanName} بمبلغ ${payload.total} ج.م`,
+            'income'
+          );
         }
-      }
 
-      if (payload.paid > 0) {
-        await addTransaction({
-          type: 'income',
-          category: 'مبيعات فاتورة',
-          amount: payload.paid,
-          description: `فاتورة رقم ${payload.invoiceNumber} - ${cleanName}${
-            invoiceRecord.hasDelivery && invoiceRecord.deliveryZoneName
-              ? ` (توصيل: ${invoiceRecord.deliveryZoneName})`
-              : ''
-          }`,
-          dateStr: payload.dateStr,
-          referenceId: invId,
-        });
-      } else {
-        await triggerAlert(
-          'تم حفظ فاتورة آجلة',
-          `فاتورة ${payload.invoiceNumber} للعميل ${cleanName} بمبلغ ${payload.total} ج.م`,
-          'income'
-        );
+        return { status: 'saved', invoice: invoiceRecord };
+      } finally {
+        if (cleanInvoiceNumber) inFlightInvoiceKeysRef.current.delete(numLockKey);
+        inFlightInvoiceKeysRef.current.delete(contentLockKey);
       }
-
-      return invoiceRecord;
     },
     [rawCustomers, addTransaction, triggerAlert]
   );
@@ -2620,6 +2823,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     markAlertSeen,
     markAllAlertsSeen,
     unseenAlertsCount,
+    alarmSettings,
+    updateAlarmSettings,
+    ringingAlertIds,
+    isAlarmRinging: ringingAlertIds.length > 0,
+    stopAlarm,
+    testContinuousAlarm,
+    sendTestBackgroundPush,
+    wakeLockActive,
   };
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;

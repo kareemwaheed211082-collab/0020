@@ -92,12 +92,17 @@ interface ExtendedNotificationOptions extends NotificationOptions {
 export async function sendBrowserNotification(
   title: string,
   body: string,
-  meta?: { alertId?: string; alertType?: AlertType }
+  meta?: { alertId?: string; alertType?: AlertType; strongVibration?: boolean }
 ): Promise<boolean> {
   if (typeof window === 'undefined' || !('Notification' in window)) return false;
   if (Notification.permission !== 'granted') return false;
 
   const alertId = meta?.alertId || '';
+  const vibratePattern =
+    meta?.strongVibration === false
+      ? [220, 100, 220]
+      : [700, 180, 700, 180, 900, 180, 700];
+
   const options: ExtendedNotificationOptions = {
     body,
     icon: '/pwa-192x192.png',
@@ -107,14 +112,15 @@ export async function sendBrowserNotification(
     tag: alertId ? `kp-${alertId}` : `kareem-print-${Date.now()}`,
     renotify: true,
     requireInteraction: true,
-    vibrate: [250, 120, 250, 120, 350],
+    silent: false,
+    vibrate: vibratePattern,
     data: {
       alertId,
       alertType: meta?.alertType || 'income',
       url: '/',
     },
     actions: [
-      { action: 'mark_seen', title: '✓ تمت المشاهدة' },
+      { action: 'mark_seen', title: '✓ إيقاف والتأكيد' },
       { action: 'open_app', title: 'فتح التطبيق' },
     ],
   };

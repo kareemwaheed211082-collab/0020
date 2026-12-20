@@ -77,6 +77,10 @@ self.addEventListener('notificationclick', (event) => {
         });
         for (const client of allClients) {
           client.postMessage({
+            type: 'STOP_ALARM',
+            alertId,
+          });
+          client.postMessage({
             type: 'ALERT_MARK_SEEN',
             alertId,
             seenAt: new Date().toISOString(),
@@ -111,7 +115,7 @@ self.addEventListener('notificationclick', (event) => {
   );
 });
 
-// Support future Web Push payloads from a server
+// Support instant Web Push payloads from a server
 self.addEventListener('push', (event) => {
   if (!event.data) return;
   let payload = {};
@@ -120,7 +124,7 @@ self.addEventListener('push', (event) => {
   } catch {
     payload = { title: 'مطبعة كريم', body: event.data.text() };
   }
-  const title = payload.title || 'تنبيه جديد - مطبعة كريم';
+  const title = payload.title || 'تنبيه عاجل - مطبعة كريم';
   const options = {
     body: payload.body || '',
     icon: '/pwa-192x192.png',
@@ -130,14 +134,15 @@ self.addEventListener('push', (event) => {
     tag: payload.alertId ? `kp-${payload.alertId}` : `kp-${Date.now()}`,
     renotify: true,
     requireInteraction: true,
-    vibrate: [250, 120, 250, 120, 350],
+    silent: false,
+    vibrate: [700, 180, 700, 180, 900, 180, 700],
     data: {
       alertId: payload.alertId || '',
       alertType: payload.alertType || 'income',
       url: payload.url || '/',
     },
     actions: [
-      { action: 'mark_seen', title: '✓ تمت المشاهدة' },
+      { action: 'mark_seen', title: '✓ إيقاف والتأكيد' },
       { action: 'open_app', title: 'فتح التطبيق' },
     ],
   };

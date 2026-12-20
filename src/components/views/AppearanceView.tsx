@@ -36,7 +36,11 @@ export const AppearanceView: React.FC = () => {
     updateInvoiceConfig,
     toggleDarkMode,
     resetTheme,
-    triggerAlert,
+    alarmSettings,
+    updateAlarmSettings,
+    isAlarmRinging,
+    stopAlarm,
+    testContinuousAlarm,
     todayStr,
   } = useApp();
 
@@ -239,7 +243,7 @@ export const AppearanceView: React.FC = () => {
 
             {/* Alert Controls */}
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 dark:border-slate-800">
-              <div className="flex items-center gap-3 text-xs font-bold">
+              <div className="flex flex-wrap items-center gap-3 text-xs font-bold">
                 <label className="flex items-center gap-1.5 cursor-pointer">
                   <input
                     type="checkbox"
@@ -263,21 +267,27 @@ export const AppearanceView: React.FC = () => {
                   />
                   <span>إشعارات الجهاز</span>
                 </label>
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={alarmSettings.persistentAlarm}
+                    onChange={(e) => updateAlarmSettings({ persistentAlarm: e.target.checked })}
+                    className="h-4 w-4 accent-[#637EE7]"
+                  />
+                  <span>رنين واهتزاز متكرر حتى الإيقاف</span>
+                </label>
               </div>
               <button
                 type="button"
-                onClick={() =>
-                  void triggerAlert(
-                    'اختبار التنبيه العالي',
-                    'هكذا سيظهر التنبيه عند حضور موظف أو سلفة أو حركة خزنة.',
-                    'income',
-                    false
-                  )
-                }
-                className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-bold text-white dark:bg-slate-100 dark:text-slate-900"
+                onClick={() => (isAlarmRinging ? stopAlarm() : void testContinuousAlarm())}
+                className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold text-white transition ${
+                  isAlarmRinging
+                    ? 'bg-rose-600 hover:bg-rose-700'
+                    : 'bg-slate-900 hover:opacity-90 dark:bg-slate-100 dark:text-slate-900'
+                }`}
               >
                 <BellRing className="h-3.5 w-3.5" />
-                <span>تجربة التنبيه</span>
+                <span>{isAlarmRinging ? 'إيقاف الرنين الآن' : 'تجربة الرنين المستمر'}</span>
               </button>
             </div>
           </div>

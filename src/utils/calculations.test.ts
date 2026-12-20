@@ -18,6 +18,8 @@ import {
   getInvoiceLinkedPaidTotal,
   findUnlinkedPaidInvoices,
   buildWhatsAppInvoiceMessage,
+  filterCustomersByPrefix,
+  findDuplicateInvoice,
 } from './calculations';
 import type { Courier, Customer, Employee, Invoice, Product, Transaction } from '../types';
 
@@ -459,3 +461,128 @@ test('buildWhatsAppInvoiceMessage renders custom templates, placeholders, and fr
   });
   assert.equal(unknownMsg, 'مرحباً {غير_معروف}');
 });
+
+test('filterCustomersByPrefix matches Arabic starting letters with Alef normalization and excludes middle matches', () => {
+  const customers: Customer[] = [
+    { id: '1', name: 'إسلام عبد الرحمن', phone: '01011223344', address: '', type: 'retail', invoiceCount: 1, debt: 0, totalSpent: 100 },
+    { id: '2', name: 'أحمد سامي', phone: '01122334455', address: '', type: 'retail', invoiceCount: 1, debt: 0, totalSpent: 100 },
+    { id: '3', name: 'مكتبة النور', phone: '01233445566', address: '', type: 'wholesale', invoiceCount: 1, debt: 0, totalSpent: 100 },
+    { id: '4', name: 'شركة الأمل', phone: '01099887766', address: '', type: 'wholesale', invoiceCount: 1, debt: 0, totalSpent: 100 },
+  ];
+
+  // Typing bare Alef matches both إسلام and أحمد (starts with normalized ا), not شركة or مكتبة
+  const alefMatches = filterCustomersByPrefix(customers, 'ا');
+  assert.deepEqual(
+    alefMatches.map((c) => c.id),
+    ['1', '2']
+  );
+
+  // Typing م matches مكتبة النور ONLY (not إسلام even though it ends with م)
+  const meemMatches = filterCustomersByPrefix(customers, 'م');
+  assert.deepEqual(
+    meemMatches.map((c) => c.id),
+    ['3']
+  );
+
+  // Typing phone prefix works too
+  const phoneMatches = filterCustomersByPrefix(customers, '010');
+  assert.deepEqual(
+    phoneMatches.map((c) => c.id),
+    ['1', '4']
+  );
+
+  // Empty query returns all
+  assert.equal(filterCustomersByPrefix(customers, '  ').length, 4);
+});
+
+test('findDuplicateInvoice blocks duplicate invoice numbers and duplicate invoice content even if items are reordered', () => {
+  const existing: Invoice[] = [
+    {
+      id: 'inv-1',
+      invoiceNumber: 'KP-1001',
+      customerId: 'c1',
+      customerName: 'أحمد علي',
+      customerPhone: '01012345678',
+      customerAddress: '',
+      customerType: 'retail',
+      sellerName: 'كريم',
+      items: [
+        { id: 'a', name: 'تابلوه خشب', size: '50×70 سم', unitPrice: 300, quantity: 1, total: 300 },
+        { id: 'b', name: 'طباعة A4', size: 'A4', unitPrice: 10, quantity: 5, total: 50 },
+      ],
+      subtotal: 350,
+      discount: 0,
+      hasDelivery: false,
+      deliveryFee: 0,
+      total: 350,
+      paid: 350,
+      remaining: 0,
+      dateStr: '2026-12-20',
+    },
+  ];
+
+  // Same invoice number => blocked with reason 'number'
+  const byNumber = findDuplicateInvoice(existing, {
+    invoiceNumber: 'kp-1001 ',
+    customerName: 'عميل آخر',
+    customerType: 'retail',
+    dateStr: '2026-12-20',
+    discount: 0,
+    total: 100,
+    paid: 100,
+    items: [{ name: 'كروت', unitPrice: 100, quantity: 1 }],
+  });
+  assert.equal(byNumber?.reason, 'number');
+  assert.equal(byNumber?.invoice.id, 'inv-1');
+
+  // Different invoice number, EXACT same content with reordered items => blocked with reason 'content'
+  const byContent = findDuplicateInvoice(existing, {
+    invoiceNumber: 'KP-1002',
+    customerName: 'احمد علي',
+    customerPhone: '010-1234-5678',
+    customerType: 'retail',
+    dateStr: '2026-12-20',
+    discount: 0,
+    hasDelivery: false,
+    deliveryFee: 0,
+    total: 350,
+    paid: 350,
+    items: [
+      { name: 'طباعة A4', size: 'A4', unitPrice: 10, quantity: 5 },
+      { name: 'تابلوه خشب', size: '50×70 سم', unitPrice: 300, quantity: 1 },
+    ],
+  });
+  assert.equal(byContent?.reason, 'content');
+  assert.equal(byContent?.invoice.id, 'inv-1');
+
+  // Different quantity or different date => ALLOWED
+  const diffQty = findDuplicateInvoice(existing, {
+    invoiceNumber: 'KP-1002',
+    customerName: 'أحمد علي',
+    customerPhone: '01012345678',
+    customerType: 'retail',
+    dateStr: '2026-12-20',
+    discount: 0,
+    total: 400,
+    paid: 400,
+    items: [{ name: 'تابلوه خشب', size: '50×70 سم', unitPrice: 300, quantity: 2 }],
+  });
+  assert.equal(diffQty, null);
+
+  const diffDate = findDuplicateInvoice(existing, {
+    invoiceNumber: 'KP-1002',
+    customerName: 'أحمد علي',
+    customerPhone: '01012345678',
+    customerType: 'retail',
+    dateStr: '2026-12-21',
+    discount: 0,
+    total: 350,
+    paid: 350,
+    items: [
+      { name: 'تابلوه خشب', size: '50×70 سم', unitPrice: 300, quantity: 1 },
+      { name: 'طباعة A4', size: 'A4', unitPrice: 10, quantity: 5 },
+    ],
+  });
+  assert.equal(diffDate, null);
+});
+

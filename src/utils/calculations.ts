@@ -465,3 +465,119 @@ export function buildWhatsAppInvoiceMessage(
     Object.prototype.hasOwnProperty.call(values, match) ? values[match] : match
   );
 }
+
+export function normalizeArabicForSearch(text: string): string {
+  return String(text || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
+    .replace(/[أإآٱ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي')
+    .replace(/\s+/g, ' ');
+}
+
+export function filterCustomersByPrefix<T extends { name: string; phone?: string }>(
+  customers: T[],
+  rawQuery: string
+): T[] {
+  const normalizedQuery = normalizeArabicForSearch(rawQuery);
+  if (!normalizedQuery) return customers;
+  const digitQuery = rawQuery.replace(/\D/g, '');
+
+  return customers.filter((c) => {
+    const normalizedName = normalizeArabicForSearch(c.name);
+    if (normalizedName.startsWith(normalizedQuery)) return true;
+    if (digitQuery.length > 0 && normalizedQuery === digitQuery) {
+      const custDigits = String(c.phone || '').replace(/\D/g, '');
+      if (custDigits.startsWith(digitQuery)) return true;
+    }
+    return false;
+  });
+}
+
+export interface InvoiceSignatureInput {
+  customerName: string;
+  customerPhone?: string;
+  customerType: CustomerType;
+  dateStr: string;
+  discount: number;
+  hasDelivery?: boolean;
+  deliveryFee?: number;
+  total: number;
+  paid: number;
+  items: Array<{
+    name: string;
+    size?: string;
+    unitPrice: number;
+    quantity: number;
+  }>;
+}
+
+export function buildInvoiceDataFingerprint(data: InvoiceSignatureInput): string {
+  const name = normalizeArabicForSearch(data.customerName || 'عميل نقدي');
+  const phone = String(data.customerPhone || '').replace(/\D/g, '');
+  const dateStr = String(data.dateStr || '').trim();
+  const discount = Math.round((Math.max(0, Number(data.discount) || 0)) * 100);
+  const deliveryFee = data.hasDelivery
+    ? Math.round((Math.max(0, Number(data.deliveryFee) || 0)) * 100)
+    : 0;
+  const total = Math.round((Math.max(0, Number(data.total) || 0)) * 100);
+  const paid = Math.round((Math.max(0, Number(data.paid) || 0)) * 100);
+  const itemsSig = data.items
+    .filter((it) => String(it.name || '').trim().length > 0)
+    .map((it) => {
+      const itemName = normalizeArabicForSearch(it.name);
+      const itemSize = normalizeArabicForSearch(it.size || '');
+      const qty = Math.max(1, Number(it.quantity) || 1);
+      const unitPrice = Math.round((Math.max(0, Number(it.unitPrice) || 0)) * 100);
+      return `${itemName}|${itemSize}|${qty}|${unitPrice}`;
+    })
+    .sort()
+    .join(';;');
+
+  return [name, phone, data.customerType, dateStr, discount, deliveryFee, total, paid, itemsSig].join('##');
+}
+
+export function findDuplicateInvoice(
+  existingInvoices: Invoice[],
+  candidate: InvoiceSignatureInput & { invoiceNumber: string; excludeId?: string }
+): { invoice: Invoice; reason: 'number' | 'content' } | null {
+  const candidateNum = String(candidate.invoiceNumber || '').trim().toLowerCase();
+  const candidateFingerprint = buildInvoiceDataFingerprint(candidate);
+
+  if (candidateNum) {
+    const sameNumber = existingInvoices.find(
+      (inv) =>
+        (!candidate.excludeId || inv.id !== candidate.excludeId) &&
+        String(inv.invoiceNumber || '').trim().toLowerCase() === candidateNum
+    );
+    if (sameNumber) {
+      return { invoice: sameNumber, reason: 'number' };
+    }
+  }
+
+  const sameContent = existingInvoices.find(
+    (inv) =>
+      (!candidate.excludeId || inv.id !== candidate.excludeId) &&
+      buildInvoiceDataFingerprint({
+        customerName: inv.customerName,
+        customerPhone: inv.customerPhone,
+        customerType: inv.customerType,
+        dateStr: inv.dateStr,
+        discount: inv.discount,
+        hasDelivery: inv.hasDelivery,
+        deliveryFee: inv.deliveryFee,
+        total: inv.total,
+        paid: inv.paid,
+        items: inv.items || [],
+      }) === candidateFingerprint
+  );
+
+  if (sameContent) {
+    return { invoice: sameContent, reason: 'content' };
+  }
+
+  return null;
+}
+

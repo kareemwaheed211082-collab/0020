@@ -6,15 +6,25 @@ import {
   BellRing,
   Check,
   CheckCheck,
+  Copy,
   Eye,
   Menu,
   Moon,
+  RefreshCw,
   Save,
+  Smartphone,
   Sun,
   UserCheck,
+  Volume2,
+  VolumeX,
   Wallet,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import {
+  generatePrivatePushTopic,
+  isValidPushTopic,
+  type AlarmToneStyle,
+} from '../utils/alarmEngine';
 import {
   getNotificationPermissionStatus,
   requestNotificationPermission,
@@ -43,12 +53,23 @@ export const TopBar: React.FC<TopBarProps> = ({ onOpenMobileMenu }) => {
     triggerAlert,
     saveAllNow,
     syncBusy,
+    alarmSettings,
+    updateAlarmSettings,
+    isAlarmRinging,
+    stopAlarm,
+    testContinuousAlarm,
+    sendTestBackgroundPush,
+    wakeLockActive,
   } = useApp();
 
   const [showAlerts, setShowAlerts] = useState(false);
+  const [showAlarmSetup, setShowAlarmSetup] = useState(false);
   const [alertFilter, setAlertFilter] = useState<AlertFilter>('all');
   const [savingAll, setSavingAll] = useState(false);
   const [justSaved, setJustSaved] = useState(false);
+  const [pushTestBusy, setPushTestBusy] = useState(false);
+  const [pushTestStatus, setPushTestStatus] = useState<{ ok: boolean; text: string } | null>(null);
+  const [topicCopied, setTopicCopied] = useState(false);
   const [permStatus, setPermStatus] = useState<NotificationPermission | 'unsupported'>(() =>
     getNotificationPermissionStatus()
   );
@@ -107,12 +128,50 @@ export const TopBar: React.FC<TopBarProps> = ({ onOpenMobileMenu }) => {
         updateTheme({ browserAlerts: true, soundAlerts: true });
       }
     }
-    void triggerAlert(
-      'تنبيه تجريبي من مطبعة كريم',
-      'اضغط «شوفتها» لتأكيد المشاهدة أو «لاحقاً» لإبقائه غير مقروء.',
-      'attendance',
-      false
-    );
+    if (isAlarmRinging) {
+      stopAlarm();
+      return;
+    }
+    await testContinuousAlarm();
+  };
+
+  const handleGenerateTopic = () => {
+    const newTopic = generatePrivatePushTopic();
+    updateAlarmSettings({ backgroundPushTopic: newTopic });
+    setPushTestStatus(null);
+  };
+
+  const handleCopyTopic = async () => {
+    const topic = alarmSettings.backgroundPushTopic.trim();
+    if (!topic) return;
+    try {
+      await navigator.clipboard.writeText(topic);
+      setTopicCopied(true);
+      window.setTimeout(() => setTopicCopied(false), 1800);
+    } catch {
+      // Ignore clipboard failures
+    }
+  };
+
+  const handleTestBackgroundPush = async () => {
+    setPushTestBusy(true);
+    setPushTestStatus(null);
+    try {
+      const res = await sendTestBackgroundPush();
+      if (res.ok) {
+        setPushTestStatus({
+          ok: true,
+          text: 'تم الإرسال الفوري للهاتف بنجاح! إذا لم يصلك تأكد من الاشتراك في نفس الرمز بتطبيق ntfy.',
+        });
+      } else {
+        setPushTestStatus({
+          ok: false,
+          text: res.error || 'تعذر إرسال الإشعار الخلفي.',
+        });
+      }
+    } finally {
+      setPushTestBusy(false);
+    }
   };
 
   const filteredAlerts = alerts.filter((a) => {
@@ -218,6 +277,18 @@ export const TopBar: React.FC<TopBarProps> = ({ onOpenMobileMenu }) => {
         </div>
 
         <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 sm:pb-0 sm:overflow-visible sm:gap-2">
+          {/* Emergency quick stop button whenever persistent alarm is ringing */}
+          {isAlarmRinging && (
+            <button
+              type="button"
+              onClick={() => stopAlarm()}
+              className="inline-flex min-h-[38px] animate-pulse items-center gap-1.5 whitespace-nowrap shrink-0 rounded-xl bg-rose-600 px-3 py-1 text-xs font-extrabold text-white shadow-md hover:bg-rose-700"
+            >
+              <VolumeX className="h-3.5 w-3.5" />
+              <span>إيقاف الرنين</span>
+            </button>
+          )}
+
           {/* Quick Shortcut: Outgoing cash / Expense */}
           <button
             type="button"
@@ -373,12 +444,233 @@ export const TopBar: React.FC<TopBarProps> = ({ onOpenMobileMenu }) => {
                     <button
                       type="button"
                       onClick={() => void handleTestNotification()}
-                      className="inline-flex items-center justify-center gap-1 rounded-xl bg-slate-900 px-2.5 py-1.5 text-[11px] font-bold text-white hover:opacity-90 dark:bg-slate-100 dark:text-slate-900"
+                      className={`inline-flex items-center justify-center gap-1 rounded-xl px-2.5 py-1.5 text-[11px] font-bold text-white transition hover:opacity-90 ${
+                        isAlarmRinging
+                          ? 'bg-rose-600 hover:bg-rose-700'
+                          : 'bg-slate-900 dark:bg-slate-100 dark:text-slate-900'
+                      }`}
                     >
-                      <BellRing className="h-3.5 w-3.5" />
-                      <span>اختبار على الشاشة</span>
+                      {isAlarmRinging ? (
+                        <>
+                          <VolumeX className="h-3.5 w-3.5" />
+                          <span>إيقاف الرنين</span>
+                        </>
+                      ) : (
+                        <>
+                          <BellRing className="h-3.5 w-3.5" />
+                          <span>تجربة الرنين</span>
+                        </>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setShowAlarmSetup((v) => !v)}
+                      className={`col-span-2 inline-flex items-center justify-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[11px] font-extrabold transition ${
+                        showAlarmSetup
+                          ? 'border-indigo-400 bg-indigo-50 text-indigo-800 dark:border-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-200'
+                          : 'border-slate-200 bg-slate-50 text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800/70 dark:text-slate-100'
+                      }`}
+                    >
+                      <Smartphone className="h-3.5 w-3.5" />
+                      <span>إعدادات الرنين المستمر والهاتف المغلق</span>
                     </button>
                   </div>
+
+                  {showAlarmSetup && (
+                    <div className="mt-2.5 max-h-[42vh] space-y-2.5 overflow-y-auto rounded-xl border border-indigo-200/80 bg-indigo-50/40 p-3 text-[11px] dark:border-indigo-800/60 dark:bg-indigo-950/25">
+                      <div className="space-y-2">
+                        <div className="flex items-center gap-1.5 text-xs font-extrabold text-slate-900 dark:text-slate-100">
+                          <Volume2 className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
+                          <span>الرنين والاهتزاز المتكرر</span>
+                        </div>
+
+                        <label className="flex cursor-pointer items-center justify-between gap-2 font-bold">
+                          <span>لا يفصل حتى تضغط إيقاف (شوفتها)</span>
+                          <input
+                            type="checkbox"
+                            checked={alarmSettings.persistentAlarm}
+                            onChange={(e) => updateAlarmSettings({ persistentAlarm: e.target.checked })}
+                            className="h-4 w-4 accent-[#637EE7]"
+                          />
+                        </label>
+
+                        <label className="flex cursor-pointer items-center justify-between gap-2 font-bold">
+                          <span>اهتزاز عالي وقوي للهاتف</span>
+                          <input
+                            type="checkbox"
+                            checked={alarmSettings.strongVibration}
+                            onChange={(e) => updateAlarmSettings({ strongVibration: e.target.checked })}
+                            className="h-4 w-4 accent-[#637EE7]"
+                          />
+                        </label>
+
+                        <label className="flex cursor-pointer items-center justify-between gap-2 font-bold">
+                          <span>إبقاء شاشة الموبايل مضاءة {wakeLockActive ? '• نشط' : ''}</span>
+                          <input
+                            type="checkbox"
+                            checked={alarmSettings.keepScreenAwake}
+                            onChange={(e) => updateAlarmSettings({ keepScreenAwake: e.target.checked })}
+                            className="h-4 w-4 accent-[#637EE7]"
+                          />
+                        </label>
+
+                        <div className="grid grid-cols-3 gap-1">
+                          {(
+                            [
+                              ['urgent', 'عاجل عالي'],
+                              ['siren', 'صفارة'],
+                              ['bell', 'جرس قوي'],
+                            ] as Array<[AlarmToneStyle, string]>
+                          ).map(([key, label]) => (
+                            <button
+                              key={key}
+                              type="button"
+                              onClick={() => updateAlarmSettings({ toneStyle: key })}
+                              className={`rounded-lg py-1 text-[10px] font-bold transition ${
+                                alarmSettings.toneStyle === key
+                                  ? 'bg-indigo-600 text-white'
+                                  : 'bg-white text-slate-700 hover:bg-slate-100 dark:bg-slate-800 dark:text-slate-200'
+                              }`}
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-4">
+                          <div>
+                            <div className="flex justify-between text-[10px] font-bold">
+                              <span>علو الصوت</span>
+                              <span className="kp-tabular">{Math.round(alarmSettings.volume * 100)}%</span>
+                            </div>
+                            <input
+                              type="range"
+                              aria-label="علو صوت التنبيه"
+                              min="0.3"
+                              max="1"
+                              step="0.05"
+                              value={alarmSettings.volume}
+                              onChange={(e) => updateAlarmSettings({ volume: Number(e.target.value) })}
+                              className="w-full accent-[#637EE7]"
+                            />
+                          </div>
+                          <div>
+                            <div className="flex justify-between text-[10px] font-bold">
+                              <span>التكرار كل</span>
+                              <span className="kp-tabular">{alarmSettings.repeatIntervalSec} ث</span>
+                            </div>
+                            <input
+                              type="range"
+                              aria-label="تكرار التنبيه بالثواني"
+                              min="2"
+                              max="10"
+                              step="1"
+                              value={alarmSettings.repeatIntervalSec}
+                              onChange={(e) =>
+                                updateAlarmSettings({ repeatIntervalSec: Number(e.target.value) })
+                              }
+                              className="w-full accent-[#637EE7]"
+                            />
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="space-y-2 border-t border-indigo-200/70 pt-2 dark:border-indigo-800/60">
+                        <div className="flex items-center gap-1.5 text-xs font-extrabold text-slate-900 dark:text-slate-100">
+                          <Smartphone className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                          <span>استلام الإشعار والتطبيق مغلق</span>
+                        </div>
+
+                        <p className="text-[10px] leading-relaxed text-slate-600 dark:text-slate-300">
+                          المتصفحات لا تسمح بإبقاء الرنين اللانهائي بعد إغلاق التطبيق بالكامل. لتصلك الإشعارات فوراً وشاشة الهاتف مغلقة بصوت رنين عالي، اربط رمز قناة خاص مع تطبيق <strong>ntfy</strong> المجاني على هاتفك:
+                        </p>
+
+                        <ol className="list-decimal space-y-0.5 pr-4 text-[10px] text-slate-700 dark:text-slate-300">
+                          <li>اضغط «توليد رمز خاص» وانسخه.</li>
+                          <li>ثبّت تطبيق <strong>ntfy</strong> على الهاتف واشترك في نفس الرمز.</li>
+                          <li>من إعدادات إشعارات <strong>ntfy</strong> بالهاتف اختر نغمة رنين عالية واهتزاز قوي.</li>
+                        </ol>
+
+                        <label className="flex cursor-pointer flex-nowrap items-center justify-between gap-2 font-bold">
+                          <span className="min-w-0">تفعيل الإرسال الفوري للهاتف</span>
+                          <input
+                            type="checkbox"
+                            checked={alarmSettings.backgroundPushEnabled}
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              if (checked && !isValidPushTopic(alarmSettings.backgroundPushTopic)) {
+                                updateAlarmSettings({
+                                  backgroundPushEnabled: true,
+                                  backgroundPushTopic: generatePrivatePushTopic(),
+                                });
+                              } else {
+                                updateAlarmSettings({ backgroundPushEnabled: checked });
+                              }
+                            }}
+                            className="h-4 w-4 shrink-0 accent-emerald-600"
+                          />
+                        </label>
+
+                        <div className="flex items-center gap-1">
+                          <input
+                            type="text"
+                            dir="ltr"
+                            value={alarmSettings.backgroundPushTopic}
+                            onChange={(e) =>
+                              updateAlarmSettings({ backgroundPushTopic: e.target.value })
+                            }
+                            placeholder="kp-xxxxxxxxxxxxxx"
+                            aria-label="رمز قناة إشعارات الهاتف"
+                            className="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-mono text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                          />
+                          <button
+                            type="button"
+                            onClick={handleGenerateTopic}
+                            title="توليد رمز خاص"
+                            aria-label="توليد رمز خاص"
+                            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                          >
+                            <RefreshCw className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyTopic()}
+                            title="نسخ الرمز"
+                            aria-label="نسخ رمز القناة"
+                            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                          >
+                            {topicCopied ? (
+                              <Check className="h-3.5 w-3.5 text-emerald-600" />
+                            ) : (
+                              <Copy className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={pushTestBusy}
+                          onClick={() => void handleTestBackgroundPush()}
+                          className="w-full rounded-lg bg-emerald-600 px-2.5 py-1.5 text-[11px] font-bold text-white transition hover:bg-emerald-700 disabled:opacity-60"
+                        >
+                          {pushTestBusy ? 'جاري الإرسال...' : 'إرسال اختبار فوري للهاتف المغلق'}
+                        </button>
+
+                        {pushTestStatus && (
+                          <p
+                            className={`rounded-lg px-2 py-1 text-[10px] font-bold leading-snug ${
+                              pushTestStatus.ok
+                                ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                : 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                            }`}
+                          >
+                            {pushTestStatus.text}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  )}
 
                   {/* Filter Tabs */}
                   <div className="mt-3 grid grid-cols-3 gap-1 rounded-xl bg-slate-100 p-1 text-[11px] font-bold dark:bg-slate-800">
