@@ -4,6 +4,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   limit,
   onSnapshot,
   query,
@@ -41,8 +42,12 @@ import type {
   Transaction,
 } from '../types';
 import {
+  buildDeterministicInvoiceId,
   buildInvoiceDataFingerprint,
+  buildInvoicePaymentTxId,
   calculateLateMinutes,
+  deduplicateInvoices,
+  deduplicateTransactions,
   findDuplicateInvoice,
   findUnlinkedPaidInvoices,
   generateId,
@@ -134,8 +139,8 @@ function loadLocalState(): PersistedState {
         categories: Array.isArray(parsed.categories) ? parsed.categories : seed.categories,
         products: Array.isArray(parsed.products) ? parsed.products : seed.products,
         customers: Array.isArray(parsed.customers) ? parsed.customers : seed.customers,
-        invoices: Array.isArray(parsed.invoices) ? parsed.invoices : seed.invoices,
-        transactions: Array.isArray(parsed.transactions) ? parsed.transactions : seed.transactions,
+        invoices: deduplicateInvoices(Array.isArray(parsed.invoices) ? parsed.invoices : seed.invoices).unique,
+        transactions: deduplicateTransactions(Array.isArray(parsed.transactions) ? parsed.transactions : seed.transactions).unique,
         employees: Array.isArray(parsed.employees) ? parsed.employees : seed.employees,
         attendance: Array.isArray(parsed.attendance) ? parsed.attendance : seed.attendance,
         advances: Array.isArray(parsed.advances) ? parsed.advances : seed.advances,
@@ -287,10 +292,12 @@ export interface AppContextValue {
   deleteInvoice: (invoiceId: string) => Promise<void>;
   collectInvoiceRemaining: (invoiceId: string, amount?: number) => Promise<void>;
   linkInvoiceToAccounts: (invoiceId: string) => Promise<void>;
+  duplicateRecordCount: number;
+  cleanupDuplicateInvoices: () => Promise<{ removedInvoices: number; removedTransactions: number }>;
   openInvoiceId: string | null;
   openInvoiceInEditor: (invoiceId: string) => void;
   clearOpenInvoice: () => void;
-  addTransaction: (t: { type: 'income' | 'expense'; category: string; amount: number; description: string; dateStr?: string; referenceId?: string }) => Promise<void>;
+  addTransaction: (t: { id?: string; type: 'income' | 'expense'; category: string; amount: number; description: string; dateStr?: string; referenceId?: string }) => Promise<void>;
   deleteTransaction: (id: string) => Promise<void>;
 
   // Mutations — Delivery Zones & Couriers
@@ -408,7 +415,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const autoSyncedUidRef = useRef<string | null>(null);
   const cloudTxIdsRef = useRef<Set<string>>(new Set());
   const cloudAdvIdsRef = useRef<Set<string>>(new Set());
-  const reconciledKeyRef = useRef<string>('');
+  const cloudInvIdsRef = useRef<Set<string>>(new Set());
+  const cloudInvNumbersRef = useRef<Set<string>>(new Set());
+  const cloudSnapshotsLoadedRef = useRef<{ invoices: boolean; transactions: boolean; advances: boolean }>({
+    invoices: false,
+    transactions: false,
+    advances: false,
+  });
+  const [duplicateCleanupIds, setDuplicateCleanupIds] = useState<{
+    invoiceIds: string[];
+    txIds: string[];
+  }>({ invoiceIds: [], txIds: [] });
+  const [cloudSnapshotsReady, setCloudSnapshotsReady] = useState(false);
   const invoicesRef = useRef<Invoice[]>(init.invoices);
   const inFlightInvoiceKeysRef = useRef<Set<string>>(new Set());
   const alarmSettingsRef = useRef<AlarmSettings>(alarmSettings);
@@ -702,25 +720,37 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     listen<Customer>('customers', setRawCustomers, 200, (items) => {
       if (items.length > 0) setRawCustomers(items);
     });
+    const markCloudColLoaded = (col: 'invoices' | 'transactions' | 'advances') => {
+      cloudSnapshotsLoadedRef.current[col] = true;
+      const st = cloudSnapshotsLoadedRef.current;
+      if (st.invoices && st.transactions && st.advances) {
+        setCloudSnapshotsReady(true);
+      }
+    };
+
     listen<Invoice>('invoices', setInvoices, 150, (items) => {
-      if (items.length > 0) {
-        const seen = new Set<string>();
-        const unique = items.filter((inv) => {
-          if (seen.has(inv.id)) return false;
-          seen.add(inv.id);
-          return true;
-        });
-        unique.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+      cloudInvIdsRef.current = new Set(items.map((x) => x.id));
+      cloudInvNumbersRef.current = new Set(
+        items
+          .map((x) => String(x.invoiceNumber || '').trim().toLowerCase())
+          .filter(Boolean)
+      );
+      const { unique, duplicateIds } = deduplicateInvoices(items);
+      setDuplicateCleanupIds((prev) => ({ ...prev, invoiceIds: duplicateIds }));
+      if (unique.length > 0) {
         invoicesRef.current = unique;
         setInvoices(unique);
       }
+      markCloudColLoaded('invoices');
     });
     listen<Transaction>('transactions', setTransactions, 200, (items) => {
       cloudTxIdsRef.current = new Set(items.map((x) => x.id));
-      if (items.length > 0) {
-        items.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-        setTransactions(items);
+      const { unique, duplicateIds } = deduplicateTransactions(items);
+      setDuplicateCleanupIds((prev) => ({ ...prev, txIds: duplicateIds }));
+      if (unique.length > 0) {
+        setTransactions(unique);
       }
+      markCloudColLoaded('transactions');
     });
     listen<Employee>('employees', setEmployees, 60, (items) => {
       if (items.length > 0) setEmployees(items);
@@ -737,6 +767,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         items.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
         setAdvances(items);
       }
+      markCloudColLoaded('advances');
     });
     listen<AlertEvent>('alerts', setAlerts, 40, (items) => {
       items.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
@@ -1124,45 +1155,57 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           })
         );
       });
-      invoices.slice(0, 60).forEach((inv) => {
+      const seedTxIds = new Set(['tx-1', 'tx-2', 'tx-3', 'tx-4']);
+      const cloudHasInvoices = cloudInvIdsRef.current.size > 0;
+      const cloudHasTxs = cloudTxIdsRef.current.size > 0;
+
+      // Only upload genuinely new invoices (never re-create or overwrite existing cloud invoices with createdAt)
+      deduplicateInvoices(invoices).unique.slice(0, 60).forEach((inv) => {
         const cleanItems = sanitizeInvoiceItems(inv.items.slice(0, 50));
         if (cleanItems.length === 0) return;
+        const numKey = String(inv.invoiceNumber || '').trim().toLowerCase();
+        if (cloudHasInvoices && inv.id === 'inv-1001') return;
+        if (cloudInvIdsRef.current.has(inv.id)) return;
+        if (numKey && cloudInvNumbersRef.current.has(numKey)) return;
+        const targetInvId = buildDeterministicInvoiceId(inv.invoiceNumber, inv.id);
+        if (cloudInvIdsRef.current.has(targetInvId)) return;
+
+        cloudInvIdsRef.current.add(targetInvId);
+        if (numKey) cloudInvNumbersRef.current.add(numKey);
         ops.push((b) =>
-          b.set(
-            doc(db, 'users', ownerId, 'invoices', inv.id),
-            {
-              invoiceNumber: inv.invoiceNumber.slice(0, 60),
-              customerId: inv.customerId,
-              customerName: inv.customerName.slice(0, 150),
-              customerPhone: (inv.customerPhone || '').slice(0, 40),
-              customerAddress: (inv.customerAddress || '').slice(0, 300),
-              customerType: inv.customerType,
-              sellerName: (inv.sellerName || '').slice(0, 120),
-              items: cleanItems,
-              subtotal: inv.subtotal,
-              discount: inv.discount,
-              ...(inv.hasDelivery !== undefined ? { hasDelivery: Boolean(inv.hasDelivery) } : {}),
-              ...(inv.deliveryZoneId ? { deliveryZoneId: inv.deliveryZoneId.slice(0, 128) } : {}),
-              ...(inv.deliveryZoneName ? { deliveryZoneName: inv.deliveryZoneName.slice(0, 120) } : {}),
-              ...(typeof inv.deliveryFee === 'number' ? { deliveryFee: inv.deliveryFee } : {}),
-              ...(inv.courierId ? { courierId: inv.courierId.slice(0, 128) } : {}),
-              ...(inv.courierName ? { courierName: inv.courierName.slice(0, 120) } : {}),
-              ...(inv.courierPhone ? { courierPhone: inv.courierPhone.slice(0, 40) } : {}),
-              total: inv.total,
-              paid: inv.paid,
-              remaining: inv.remaining,
-              dateStr: inv.dateStr,
-              notes: (inv.notes || '').slice(0, 500),
-              ownerId,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            },
-            { merge: true }
-          )
+          b.set(doc(db, 'users', ownerId, 'invoices', targetInvId), {
+            invoiceNumber: inv.invoiceNumber.slice(0, 60),
+            customerId: inv.customerId,
+            customerName: inv.customerName.slice(0, 150),
+            customerPhone: (inv.customerPhone || '').slice(0, 40),
+            customerAddress: (inv.customerAddress || '').slice(0, 300),
+            customerType: inv.customerType,
+            sellerName: (inv.sellerName || '').slice(0, 120),
+            items: cleanItems,
+            subtotal: inv.subtotal,
+            discount: inv.discount,
+            ...(inv.hasDelivery !== undefined ? { hasDelivery: Boolean(inv.hasDelivery) } : {}),
+            ...(inv.deliveryZoneId ? { deliveryZoneId: inv.deliveryZoneId.slice(0, 128) } : {}),
+            ...(inv.deliveryZoneName ? { deliveryZoneName: inv.deliveryZoneName.slice(0, 120) } : {}),
+            ...(typeof inv.deliveryFee === 'number' ? { deliveryFee: inv.deliveryFee } : {}),
+            ...(inv.courierId ? { courierId: inv.courierId.slice(0, 128) } : {}),
+            ...(inv.courierName ? { courierName: inv.courierName.slice(0, 120) } : {}),
+            ...(inv.courierPhone ? { courierPhone: inv.courierPhone.slice(0, 40) } : {}),
+            total: inv.total,
+            paid: inv.paid,
+            remaining: inv.remaining,
+            dateStr: inv.dateStr,
+            notes: (inv.notes || '').slice(0, 500),
+            ownerId,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          })
         );
       });
-      transactions.slice(0, 80).forEach((t) => {
+      deduplicateTransactions(transactions).unique.slice(0, 80).forEach((t) => {
+        if (cloudHasTxs && seedTxIds.has(t.id)) return;
         if (cloudTxIdsRef.current.has(t.id)) return;
+        cloudTxIdsRef.current.add(t.id);
         ops.push((b) =>
           b.set(doc(db, 'users', ownerId, 'transactions', t.id), {
             type: t.type,
@@ -1218,16 +1261,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     triggerAlert,
   ]);
 
-  // Automatic cloud upload once per authenticated session (no manual "رفع البيانات" click needed!)
+  // Reset cloud caches when auth account changes so stale IDs never leak across sessions
   useEffect(() => {
     if (!authReady || !uid) {
       autoSyncedUidRef.current = null;
+      cloudInvIdsRef.current = new Set();
+      cloudInvNumbersRef.current = new Set();
+      cloudTxIdsRef.current = new Set();
+      cloudAdvIdsRef.current = new Set();
+      cloudSnapshotsLoadedRef.current = { invoices: false, transactions: false, advances: false };
+      setCloudSnapshotsReady(false);
+      setDuplicateCleanupIds({ invoiceIds: [], txIds: [] });
       return;
     }
+    if (!cloudSnapshotsReady) return;
     if (autoSyncedUidRef.current === uid) return;
     autoSyncedUidRef.current = uid;
     void uploadLocalToCloud(true);
-  }, [authReady, uid, uploadLocalToCloud]);
+  }, [authReady, uid, cloudSnapshotsReady, uploadLocalToCloud]);
 
   // Fixed Top-Bar "حفظ" button — immediately saves everything locally & syncs to cloud if signed in
   const saveAllNow = useCallback(async () => {
@@ -1460,6 +1511,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const addTransaction = useCallback(
     async (t: {
+      id?: string;
       type: 'income' | 'expense';
       category: string;
       amount: number;
@@ -1469,7 +1521,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }) => {
       const amount = Math.round(Math.max(0, Number(t.amount) || 0) * 100) / 100;
       if (amount <= 0) return;
-      const id = generateId('tx');
+      const id = t.id || generateId('tx');
       const dateStr = t.dateStr || getLocalDateStr();
       const nowIso = new Date().toISOString();
       const record: Transaction = {
@@ -1482,7 +1534,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         ...(t.referenceId ? { referenceId: t.referenceId.slice(0, 128) } : {}),
         createdAt: nowIso,
       };
-      setTransactions((prev) => [record, ...prev]);
+      setTransactions((prev) => deduplicateTransactions([record, ...prev.filter((x) => x.id !== id)]).unique);
+      cloudTxIdsRef.current.add(id);
       const ownerId = auth.currentUser?.uid;
       if (ownerId) {
         try {
@@ -1496,7 +1549,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             ownerId,
             createdAt: serverTimestamp(),
           });
-          cloudTxIdsRef.current.add(id);
         } catch (error) {
           console.error('Failed to persist transaction to cloud:', error);
         }
@@ -1562,10 +1614,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         items: cleanItems,
       };
 
+      const invId = payload.id || buildDeterministicInvoiceId(cleanInvoiceNumber);
+      const idLockKey = `id:${invId}`;
       const numLockKey = `num:${cleanInvoiceNumber.toLowerCase()}`;
       const contentLockKey = `sig:${buildInvoiceDataFingerprint(candidateSigInput)}`;
 
       if (
+        inFlightInvoiceKeysRef.current.has(idLockKey) ||
         (cleanInvoiceNumber && inFlightInvoiceKeysRef.current.has(numLockKey)) ||
         inFlightInvoiceKeysRef.current.has(contentLockKey)
       ) {
@@ -1590,12 +1645,47 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         };
       }
 
+      inFlightInvoiceKeysRef.current.add(idLockKey);
       if (cleanInvoiceNumber) inFlightInvoiceKeysRef.current.add(numLockKey);
       inFlightInvoiceKeysRef.current.add(contentLockKey);
 
       try {
+        const ownerId = auth.currentUser?.uid;
+
+        // Cross-device / cross-tab cloud guard: never create a second document for the same invoiceNumber
+        if (ownerId) {
+          try {
+            const existingSnap = await getDoc(doc(db, 'users', ownerId, 'invoices', invId));
+            if (existingSnap.exists()) {
+              const raw = existingSnap.data();
+              const existingInv = {
+                ...raw,
+                id: existingSnap.id,
+                ...(raw.createdAt ? { createdAt: timestampToIso(raw.createdAt) } : {}),
+                ...(raw.updatedAt ? { updatedAt: timestampToIso(raw.updatedAt) } : {}),
+              } as Invoice;
+              cloudInvIdsRef.current.add(existingSnap.id);
+              if (cleanInvoiceNumber) cloudInvNumbersRef.current.add(cleanInvoiceNumber.toLowerCase());
+              setInvoices((prev) => {
+                const next = deduplicateInvoices([existingInv, ...prev]).unique;
+                invoicesRef.current = next;
+                return next;
+              });
+              void triggerAlert(
+                'منع تكرار الفاتورة',
+                `رقم الفاتورة (${cleanInvoiceNumber}) محفوظ بالفعل على السحابة — لم يتم حفظها مرتين.`,
+                'expense',
+                false
+              );
+              return { status: 'duplicate', existingInvoice: existingInv, reason: 'number' };
+            }
+          } catch {
+            // Proceed offline/gracefully if transient read fails; deterministic doc ID still protects cloud
+          }
+        }
+
         const nowIso = new Date().toISOString();
-        const invId = payload.id || generateId('inv');
+        const paymentTxId = buildInvoicePaymentTxId(invId);
 
         const invoiceRecord: Invoice = {
           id: invId,
@@ -1625,8 +1715,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           updatedAt: nowIso,
         };
 
-        // Eagerly register invoice in ref before any await so rapid calls can never slip past
+        // Eagerly register invoice in refs before any await so rapid calls can never slip past
         invoicesRef.current = [invoiceRecord, ...invoicesRef.current.filter((i) => i.id !== invId)];
+        cloudInvIdsRef.current.add(invId);
+        if (cleanInvoiceNumber) cloudInvNumbersRef.current.add(cleanInvoiceNumber.toLowerCase());
 
         // Find existing customer by ID or exact Arabic name or phone
         const customer =
@@ -1654,7 +1746,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           setRawCustomers((prev) =>
             prev.map((c) => (c.id === customerId ? updatedCustomer : c))
           );
-          const ownerId = auth.currentUser?.uid;
           if (ownerId) {
             try {
               await updateDoc(doc(db, 'users', ownerId, 'customers', customerId), {
@@ -1687,7 +1778,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             updatedAt: nowIso,
           };
           setRawCustomers((prev) => [...prev, newCust]);
-          const ownerId = auth.currentUser?.uid;
           if (ownerId) {
             try {
               await setDoc(doc(db, 'users', ownerId, 'customers', customerId), {
@@ -1708,17 +1798,43 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           }
         }
 
+        // Build deterministic initial payment record BEFORE updating React state so invoice & transaction appear atomically together
+        const paymentTx: Transaction | null =
+          payload.paid > 0
+            ? {
+                id: paymentTxId,
+                type: 'income',
+                category: 'مبيعات فاتورة',
+                amount: Math.round(Math.max(0, Number(payload.paid) || 0) * 100) / 100,
+                description: `فاتورة رقم ${cleanInvoiceNumber} - ${cleanName}${
+                  invoiceRecord.hasDelivery && invoiceRecord.deliveryZoneName
+                    ? ` (توصيل: ${invoiceRecord.deliveryZoneName})`
+                    : ''
+                }`.slice(0, 300),
+                dateStr: payload.dateStr,
+                referenceId: invId,
+                createdAt: nowIso,
+              }
+            : null;
+
         setInvoices((prev) => {
-          const next = [invoiceRecord, ...prev.filter((i) => i.id !== invId)];
+          const next = deduplicateInvoices([invoiceRecord, ...prev.filter((i) => i.id !== invId)]).unique;
           invoicesRef.current = next;
           return next;
         });
+
+        if (paymentTx) {
+          cloudTxIdsRef.current.add(paymentTxId);
+          setTransactions((prev) =>
+            deduplicateTransactions([paymentTx, ...prev.filter((x) => x.id !== paymentTxId)]).unique
+          );
+        }
+
         const parsedSeq = Number(cleanInvoiceNumber.replace(/\D/g, ''));
         setNextInvoiceSeq((s) =>
           Number.isFinite(parsedSeq) && parsedSeq >= s ? parsedSeq + 1 : s + 1
         );
 
-        const ownerId = auth.currentUser?.uid;
         if (ownerId) {
           try {
             await setDoc(doc(db, 'users', ownerId, 'invoices', invId), {
@@ -1749,24 +1865,33 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               updatedAt: serverTimestamp(),
             });
           } catch (error) {
-            // Do not abort recording income in accounts if cloud write hits a transient/rule error
             console.error('Failed to persist invoice to cloud:', error);
+          }
+
+          if (paymentTx) {
+            try {
+              await setDoc(doc(db, 'users', ownerId, 'transactions', paymentTxId), {
+                type: paymentTx.type,
+                category: paymentTx.category,
+                amount: paymentTx.amount,
+                description: paymentTx.description,
+                dateStr: paymentTx.dateStr,
+                referenceId: invId,
+                ownerId,
+                createdAt: serverTimestamp(),
+              });
+            } catch (error) {
+              console.error('Failed to persist invoice payment transaction to cloud:', error);
+            }
           }
         }
 
-        if (payload.paid > 0) {
-          await addTransaction({
-            type: 'income',
-            category: 'مبيعات فاتورة',
-            amount: payload.paid,
-            description: `فاتورة رقم ${cleanInvoiceNumber} - ${cleanName}${
-              invoiceRecord.hasDelivery && invoiceRecord.deliveryZoneName
-                ? ` (توصيل: ${invoiceRecord.deliveryZoneName})`
-                : ''
-            }`,
-            dateStr: payload.dateStr,
-            referenceId: invId,
-          });
+        if (paymentTx) {
+          await triggerAlert(
+            'دخول نقدية للخزنة',
+            `${paymentTx.category}: ${paymentTx.amount} ج.م — ${paymentTx.description}`,
+            'income'
+          );
         } else {
           await triggerAlert(
             'تم حفظ فاتورة آجلة',
@@ -1777,61 +1902,50 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
         return { status: 'saved', invoice: invoiceRecord };
       } finally {
+        inFlightInvoiceKeysRef.current.delete(idLockKey);
         if (cleanInvoiceNumber) inFlightInvoiceKeysRef.current.delete(numLockKey);
         inFlightInvoiceKeysRef.current.delete(contentLockKey);
       }
     },
-    [rawCustomers, addTransaction, triggerAlert]
+    [rawCustomers, triggerAlert]
   );
 
-  // Auto-reconcile any previously saved paid invoices missing from transactions (so accounts always reflect all paid invoices)
-  useEffect(() => {
-    const unlinked = findUnlinkedPaidInvoices(invoices, transactions);
-    if (unlinked.length === 0) return;
-    const key = unlinked.map((u) => `${u.invoice.id}:${u.missingAmount}`).join('|');
-    if (reconciledKeyRef.current === key) return;
-    reconciledKeyRef.current = key;
-
+  // Permanently delete any legacy duplicate invoice/transaction documents from cloud & state
+  const cleanupDuplicateInvoices = useCallback(async () => {
     const ownerId = auth.currentUser?.uid;
-    const nowIso = new Date().toISOString();
-    const newTxs: Transaction[] = unlinked.map(({ invoice, missingAmount }) => ({
-      id: generateId('tx'),
-      type: 'income',
-      category: 'مبيعات فاتورة',
-      amount: missingAmount,
-      description: `فاتورة رقم ${invoice.invoiceNumber} - ${invoice.customerName}${
-        invoice.hasDelivery && invoice.deliveryZoneName
-          ? ` (توصيل: ${invoice.deliveryZoneName})`
-          : ''
-      }`,
-      dateStr: invoice.dateStr || getLocalDateStr(),
-      referenceId: invoice.id,
-      createdAt: nowIso,
-    }));
-
-    setTransactions((prev) => [...newTxs, ...prev]);
+    const invIds = [...duplicateCleanupIds.invoiceIds];
+    const txIds = [...duplicateCleanupIds.txIds];
 
     if (ownerId) {
-      for (const tx of newTxs) {
-        void setDoc(doc(db, 'users', ownerId, 'transactions', tx.id), {
-          type: tx.type,
-          category: tx.category,
-          amount: tx.amount,
-          description: tx.description,
-          dateStr: tx.dateStr,
-          referenceId: tx.referenceId,
-          ownerId,
-          createdAt: serverTimestamp(),
-        })
-          .then(() => {
-            cloudTxIdsRef.current.add(tx.id);
-          })
-          .catch((error) => {
-            console.error('Failed to persist reconciled transaction:', error);
-          });
+      for (const id of invIds) {
+        try {
+          await deleteDoc(doc(db, 'users', ownerId, 'invoices', id));
+          cloudInvIdsRef.current.delete(id);
+        } catch (error) {
+          console.error('Failed to delete duplicate invoice from cloud:', error);
+        }
+      }
+      for (const id of txIds) {
+        try {
+          await deleteDoc(doc(db, 'users', ownerId, 'transactions', id));
+          cloudTxIdsRef.current.delete(id);
+        } catch (error) {
+          console.error('Failed to delete duplicate transaction from cloud:', error);
+        }
       }
     }
-  }, [invoices, transactions]);
+
+    setDuplicateCleanupIds({ invoiceIds: [], txIds: [] });
+    if (invIds.length > 0 || txIds.length > 0) {
+      void triggerAlert(
+        'تم تنظيف السجلات المكررة',
+        `تم حذف ${invIds.length} فاتورة مكررة و ${txIds.length} حركة مالية مكررة نهائياً.`,
+        'income',
+        false
+      );
+    }
+    return { removedInvoices: invIds.length, removedTransactions: txIds.length };
+  }, [duplicateCleanupIds, triggerAlert]);
 
   const linkInvoiceToAccounts = useCallback(
     async (invoiceId: string) => {
@@ -1839,7 +1953,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (!target) return;
       const missing = findUnlinkedPaidInvoices([target], transactions)[0]?.missingAmount || 0;
       if (missing <= 0) return;
+      const deterministicTxId = buildInvoicePaymentTxId(target.id);
+      const txId = transactions.some((t) => t.id === deterministicTxId)
+        ? generateId('tx')
+        : deterministicTxId;
       await addTransaction({
+        id: txId,
         type: 'income',
         category: 'مبيعات فاتورة',
         amount: missing,
@@ -1869,13 +1988,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const nextRemaining = Math.max(0, Math.round((target.total - nextPaid) * 100) / 100);
       const nowIso = new Date().toISOString();
 
-      setInvoices((prev) =>
-        prev.map((inv) =>
+      setInvoices((prev) => {
+        const next = prev.map((inv) =>
           inv.id === invoiceId
             ? { ...inv, paid: nextPaid, remaining: nextRemaining, updatedAt: nowIso }
             : inv
-        )
-      );
+        );
+        invoicesRef.current = next;
+        return next;
+      });
 
       const ownerId = auth.currentUser?.uid;
       if (ownerId) {
@@ -1910,15 +2031,27 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const deleteInvoice = useCallback(
     async (invoiceId: string) => {
-      const target = invoices.find((i) => i.id === invoiceId);
+      const target = invoicesRef.current.find((i) => i.id === invoiceId);
       if (!target) return;
 
-      setInvoices((prev) => prev.filter((i) => i.id !== invoiceId));
+      invoicesRef.current = invoicesRef.current.filter((i) => i.id !== invoiceId);
+      cloudInvIdsRef.current.delete(invoiceId);
+      if (target.invoiceNumber) {
+        cloudInvNumbersRef.current.delete(target.invoiceNumber.trim().toLowerCase());
+      }
+      setInvoices((prev) => {
+        const next = prev.filter((i) => i.id !== invoiceId);
+        invoicesRef.current = next;
+        return next;
+      });
+
+      const detTxId = buildInvoicePaymentTxId(invoiceId);
       const linkedTxs = transactions.filter(
         (tx) =>
-          tx.type === 'income' &&
-          (tx.referenceId === invoiceId ||
-            (!tx.referenceId && target.invoiceNumber && tx.description?.includes(target.invoiceNumber)))
+          tx.id === detTxId ||
+          (tx.type === 'income' &&
+            (tx.referenceId === invoiceId ||
+              (!tx.referenceId && target.invoiceNumber && tx.description?.includes(target.invoiceNumber))))
       );
       if (linkedTxs.length > 0) {
         const linkedIds = new Set(linkedTxs.map((t) => t.id));
@@ -1951,7 +2084,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }
       }
     },
-    [invoices, transactions, rawCustomers, updateCustomer]
+    [transactions, rawCustomers, updateCustomer]
   );
 
   const openInvoiceInEditor = useCallback((invoiceId: string) => {
@@ -2906,6 +3039,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     deleteInvoice,
     collectInvoiceRemaining,
     linkInvoiceToAccounts,
+    duplicateRecordCount: duplicateCleanupIds.invoiceIds.length + duplicateCleanupIds.txIds.length,
+    cleanupDuplicateInvoices,
     openInvoiceId,
     openInvoiceInEditor,
     clearOpenInvoice,

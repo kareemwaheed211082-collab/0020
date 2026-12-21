@@ -20,6 +20,10 @@ import {
   buildWhatsAppInvoiceMessage,
   filterCustomersByPrefix,
   findDuplicateInvoice,
+  buildDeterministicInvoiceId,
+  buildInvoicePaymentTxId,
+  deduplicateInvoices,
+  deduplicateTransactions,
 } from './calculations';
 import type { Courier, Customer, Employee, Invoice, Product, Transaction } from '../types';
 
@@ -586,3 +590,141 @@ test('findDuplicateInvoice blocks duplicate invoice numbers and duplicate invoic
   assert.equal(diffDate, null);
 });
 
+test('buildDeterministicInvoiceId and buildInvoicePaymentTxId return stable Firestore-safe IDs', () => {
+  const idRegex = /^[a-zA-Z0-9_-]{1,128}$/;
+
+  const kp1 = buildDeterministicInvoiceId('KP-1005');
+  const kp2 = buildDeterministicInvoiceId('  kp-1005  ');
+  assert.equal(kp1, 'inv-num-kp-1005');
+  assert.equal(kp1, kp2);
+  assert.match(kp1, idRegex);
+
+  const ar1 = buildDeterministicInvoiceId('فاتورة-1');
+  const ar2 = buildDeterministicInvoiceId('فاتورة-2');
+  assert.notEqual(ar1, ar2);
+  assert.match(ar1, idRegex);
+  assert.match(ar2, idRegex);
+
+  const txId = buildInvoicePaymentTxId(kp1);
+  assert.equal(txId, 'tx-inv-inv-num-kp-1005');
+  assert.match(txId, idRegex);
+  assert.equal(txId, buildInvoicePaymentTxId(kp2));
+});
+
+test('deduplicateInvoices collapses duplicate invoice numbers and duplicate content while preserving distinct invoices', () => {
+  const base: Invoice = {
+    id: 'inv-rand-1',
+    invoiceNumber: 'KP-1010',
+    customerId: 'c1',
+    customerName: 'عميل أ',
+    customerPhone: '01012345678',
+    customerAddress: '',
+    customerType: 'retail',
+    sellerName: 'كريم',
+    items: [{ id: 'i1', name: 'بنر', unitPrice: 100, quantity: 2, total: 200 }],
+    subtotal: 200,
+    discount: 0,
+    total: 200,
+    paid: 200,
+    remaining: 0,
+    dateStr: '2026-12-21',
+    createdAt: '2026-12-21T10:00:00.000Z',
+    updatedAt: '2026-12-21T10:00:00.000Z',
+  };
+
+  const dupByNumber: Invoice = {
+    ...base,
+    id: 'inv-rand-2',
+    createdAt: '2026-12-21T10:00:02.000Z',
+  };
+
+  const dupByContentDiffNumber: Invoice = {
+    ...base,
+    id: 'inv-rand-3',
+    invoiceNumber: 'KP-1011',
+    createdAt: '2026-12-21T10:00:05.000Z',
+  };
+
+  const distinct: Invoice = {
+    ...base,
+    id: 'inv-num-kp-1012',
+    invoiceNumber: 'KP-1012',
+    total: 300,
+    paid: 300,
+    items: [{ id: 'i2', name: 'بنر', unitPrice: 100, quantity: 3, total: 300 }],
+    createdAt: '2026-12-21T10:05:00.000Z',
+  };
+
+  const { unique, duplicateIds } = deduplicateInvoices([
+    distinct,
+    dupByContentDiffNumber,
+    dupByNumber,
+    base,
+  ]);
+  assert.equal(unique.length, 2);
+  assert.deepEqual(unique.map((u) => u.id), ['inv-num-kp-1012', 'inv-rand-1']);
+  assert.deepEqual(duplicateIds.sort(), ['inv-rand-2', 'inv-rand-3']);
+});
+
+test('deduplicateTransactions collapses duplicate invoice-sale records without dropping separate manual or collection entries', () => {
+  const txs: Transaction[] = [
+    {
+      id: 'tx-auto-race-1',
+      type: 'income',
+      category: 'مبيعات فاتورة',
+      amount: 500,
+      description: 'فاتورة رقم KP-1020 - عميل س',
+      dateStr: '2026-12-21',
+      referenceId: 'inv-num-kp-1020',
+      createdAt: '2026-12-21T10:00:00.100Z',
+    },
+    {
+      id: 'tx-inv-inv-num-kp-1020',
+      type: 'income',
+      category: 'مبيعات فاتورة',
+      amount: 500,
+      description: 'فاتورة رقم KP-1020 - عميل س',
+      dateStr: '2026-12-21',
+      referenceId: 'inv-num-kp-1020',
+      createdAt: '2026-12-21T10:00:00.500Z',
+    },
+    // Different category (partial collection) must be kept
+    {
+      id: 'tx-collect-1',
+      type: 'income',
+      category: 'تحصيل متبقي فاتورة',
+      amount: 500,
+      description: 'تحصيل متبقي فاتورة رقم KP-1020 - عميل س',
+      dateStr: '2026-12-21',
+      referenceId: 'inv-num-kp-1020',
+      createdAt: '2026-12-21T12:00:00.000Z',
+    },
+    // Two separate manual entries without referenceId/invoice number must both be kept
+    {
+      id: 'tx-manual-1',
+      type: 'income',
+      category: 'مبيعات فاتورة',
+      amount: 200,
+      description: 'تحصيل نقدي مباشر',
+      dateStr: '2026-12-21',
+      createdAt: '2026-12-21T13:00:00.000Z',
+    },
+    {
+      id: 'tx-manual-2',
+      type: 'income',
+      category: 'مبيعات فاتورة',
+      amount: 200,
+      description: 'تحصيل نقدي مباشر',
+      dateStr: '2026-12-21',
+      createdAt: '2026-12-21T13:05:00.000Z',
+    },
+  ];
+
+  const { unique, duplicateIds } = deduplicateTransactions(txs);
+  assert.equal(unique.length, 4);
+  assert.deepEqual(duplicateIds, ['tx-auto-race-1']);
+  assert.ok(unique.some((t) => t.id === 'tx-inv-inv-num-kp-1020'));
+  assert.ok(unique.some((t) => t.id === 'tx-collect-1'));
+  assert.ok(unique.some((t) => t.id === 'tx-manual-1'));
+  assert.ok(unique.some((t) => t.id === 'tx-manual-2'));
+});

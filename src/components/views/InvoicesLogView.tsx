@@ -1,5 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
   Eye,
   FilePlus2,
@@ -27,10 +28,12 @@ export const InvoicesLogView: React.FC = () => {
     todayStr,
     monthKey,
     theme,
-    setActiveSection,
+    openNewInvoice,
     openInvoiceInEditor,
     collectInvoiceRemaining,
     linkInvoiceToAccounts,
+    duplicateRecordCount,
+    cleanupDuplicateInvoices,
     deleteInvoice,
   } = useApp();
 
@@ -38,6 +41,8 @@ export const InvoicesLogView: React.FC = () => {
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [search, setSearch] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [cleaningDuplicates, setCleaningDuplicates] = useState(false);
+  const busyRef = useRef(false);
 
   const prefix = range === 'today' ? todayStr : range === 'month' ? monthKey : undefined;
 
@@ -87,29 +92,50 @@ export const InvoicesLogView: React.FC = () => {
   );
 
   const handleCollect = async (invoiceId: string) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusyId(invoiceId);
     try {
       await collectInvoiceRemaining(invoiceId);
     } finally {
+      busyRef.current = false;
       setBusyId(null);
     }
   };
 
   const handleLink = async (invoiceId: string) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusyId(invoiceId);
     try {
       await linkInvoiceToAccounts(invoiceId);
     } finally {
+      busyRef.current = false;
       setBusyId(null);
     }
   };
 
   const handleDelete = async (invoiceId: string) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusyId(invoiceId);
     try {
       await deleteInvoice(invoiceId);
     } finally {
+      busyRef.current = false;
       setBusyId(null);
+    }
+  };
+
+  const handleCleanupDuplicates = async () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setCleaningDuplicates(true);
+    try {
+      await cleanupDuplicateInvoices();
+    } finally {
+      busyRef.current = false;
+      setCleaningDuplicates(false);
     }
   };
 
@@ -152,7 +178,7 @@ export const InvoicesLogView: React.FC = () => {
 
           <button
             type="button"
-            onClick={() => setActiveSection('invoice')}
+            onClick={openNewInvoice}
             className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold text-white transition hover:opacity-90"
             style={{ backgroundColor: theme.accentColor }}
           >
@@ -161,6 +187,27 @@ export const InvoicesLogView: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {/* Legacy duplicate cleanup notice if older duplicate docs exist in cloud */}
+      {duplicateRecordCount > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-bold text-rose-900 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-200">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>
+              تم اكتشاف وإخفاء {duplicateRecordCount} سجل مكرر قديم من السحابة تلقائياً — كل فاتورة معروضة مرة واحدة فقط.
+            </span>
+          </div>
+          <button
+            type="button"
+            disabled={cleaningDuplicates}
+            onClick={() => void handleCleanupDuplicates()}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-1.5 text-xs font-bold text-white transition hover:bg-rose-700 disabled:opacity-60"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            <span>{cleaningDuplicates ? 'جاري التنظيف...' : 'حذف المكررات نهائياً'}</span>
+          </button>
+        </div>
+      )}
 
       {/* Sync status note if any paid invoice was unlinked */}
       {unlinkedCount > 0 && (

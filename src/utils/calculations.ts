@@ -634,3 +634,185 @@ export function findDuplicateInvoice(
   return null;
 }
 
+function fnv1aHex(input: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+/**
+ * Generates a deterministic Firestore-safe document ID for an invoice based on
+ * its normalized invoiceNumber so duplicate documents for the same number
+ * cannot exist even across concurrent tabs or devices.
+ */
+export function buildDeterministicInvoiceId(invoiceNumber: string, fallbackId?: string): string {
+  const normalized = String(invoiceNumber || '').trim().toLowerCase();
+  if (!normalized) {
+    const safeFallback = String(fallbackId || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 120);
+    return safeFallback || generateId('inv');
+  }
+
+  const asciiSlug = normalized
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64);
+  const hasNonAscii = /[^\x20-\x7E]/.test(normalized);
+  const needsHash = hasNonAscii || !asciiSlug || normalized.length > 64 || /[^a-z0-9_-]/.test(normalized.replace(/\s+/g, '-'));
+
+  if (needsHash) {
+    const prefix = asciiSlug ? `inv-num-${asciiSlug.slice(0, 48)}-` : 'inv-num-';
+    return `${prefix}${fnv1aHex(normalized)}`.slice(0, 128);
+  }
+  return `inv-num-${asciiSlug}`.slice(0, 128);
+}
+
+/**
+ * Generates a deterministic Firestore-safe ID for an invoice's initial payment
+ * transaction so Firestore's write-once transaction rule blocks duplicate income logs.
+ */
+export function buildInvoicePaymentTxId(invoiceId: string): string {
+  const safeInvId = String(invoiceId || '')
+    .replace(/[^a-zA-Z0-9_-]/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 118);
+  return `tx-inv-${safeInvId || fnv1aHex(String(invoiceId || ''))}`.slice(0, 128);
+}
+
+function extractInvoiceNumberFromTxDescription(desc: string): string {
+  const raw = String(desc || '');
+  const match = raw.match(/فاتورة\s+رقم\s+([A-Za-z0-9\u0600-\u06FF_-]+)/);
+  if (match?.[1]) return match[1].trim().toLowerCase();
+  return '';
+}
+
+/**
+ * Deduplicates invoices by document ID, normalized invoiceNumber, and exact
+ * content fingerprint. Keeps the earliest canonical record (preferring
+ * deterministic inv-num- IDs on ties) and returns duplicate IDs separately.
+ */
+export function deduplicateInvoices(invoices: Invoice[]): {
+  unique: Invoice[];
+  duplicateIds: string[];
+} {
+  if (invoices.length <= 1) {
+    return { unique: [...invoices], duplicateIds: [] };
+  }
+
+  // Sort oldest-first so the original invoice wins; prefer deterministic ID on timestamp ties
+  const ordered = [...invoices].sort((a, b) => {
+    const timeCmp = (a.createdAt || '').localeCompare(b.createdAt || '');
+    if (timeCmp !== 0) return timeCmp;
+    const aDet = a.id.startsWith('inv-num-') ? 0 : 1;
+    const bDet = b.id.startsWith('inv-num-') ? 0 : 1;
+    if (aDet !== bDet) return aDet - bDet;
+    return (a.id || '').localeCompare(b.id || '');
+  });
+
+  const seenIds = new Set<string>();
+  const seenNumbers = new Set<string>();
+  const seenFingerprints = new Set<string>();
+  const unique: Invoice[] = [];
+  const duplicateIds: string[] = [];
+
+  for (const inv of ordered) {
+    if (seenIds.has(inv.id)) {
+      continue;
+    }
+    const numKey = String(inv.invoiceNumber || '').trim().toLowerCase();
+    const fpKey = buildInvoiceDataFingerprint({
+      customerName: inv.customerName,
+      customerPhone: inv.customerPhone,
+      customerType: inv.customerType,
+      dateStr: inv.dateStr,
+      discount: inv.discount,
+      hasDelivery: inv.hasDelivery,
+      deliveryFee: inv.deliveryFee,
+      total: inv.total,
+      paid: inv.paid,
+      items: inv.items || [],
+    });
+
+    const isDupByNumber = Boolean(numKey) && seenNumbers.has(numKey);
+    const isDupByContent = seenFingerprints.has(fpKey);
+
+    if (isDupByNumber || isDupByContent) {
+      seenIds.add(inv.id);
+      duplicateIds.push(inv.id);
+      continue;
+    }
+
+    seenIds.add(inv.id);
+    if (numKey) seenNumbers.add(numKey);
+    seenFingerprints.add(fpKey);
+    unique.push(inv);
+  }
+
+  unique.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+  return { unique, duplicateIds };
+}
+
+/**
+ * Deduplicates transactions by ID and collapses duplicate initial invoice-sale
+ * income entries tied to the same invoice (same referenceId or invoiceNumber,
+ * same amount, and same dateStr).
+ */
+export function deduplicateTransactions(transactions: Transaction[]): {
+  unique: Transaction[];
+  duplicateIds: string[];
+} {
+  if (transactions.length <= 1) {
+    return { unique: [...transactions], duplicateIds: [] };
+  }
+
+  const ordered = [...transactions].sort((a, b) => {
+    const aDet = a.id.startsWith('tx-inv-') ? 0 : 1;
+    const bDet = b.id.startsWith('tx-inv-') ? 0 : 1;
+    const timeCmp = (a.createdAt || '').localeCompare(b.createdAt || '');
+    if (aDet !== bDet) return aDet - bDet;
+    if (timeCmp !== 0) return timeCmp;
+    return (a.id || '').localeCompare(b.id || '');
+  });
+
+  const seenIds = new Set<string>();
+  const seenInvoiceSaleKeys = new Set<string>();
+  const unique: Transaction[] = [];
+  const duplicateIds: string[] = [];
+
+  for (const tx of ordered) {
+    if (seenIds.has(tx.id)) continue;
+
+    if (tx.type === 'income' && tx.category === 'مبيعات فاتورة') {
+      const refKey = String(tx.referenceId || '').trim();
+      const numKey = extractInvoiceNumberFromTxDescription(tx.description || '');
+      const amountCents = Math.round((Number(tx.amount) || 0) * 100);
+      const dateKey = String(tx.dateStr || '').trim().slice(0, 10);
+
+      if (refKey || numKey) {
+        const saleKeyRef = refKey ? `ref:${refKey}|${amountCents}|${dateKey}` : '';
+        const saleKeyNum = numKey ? `num:${numKey}|${amountCents}|${dateKey}` : '';
+
+        if (
+          (saleKeyRef && seenInvoiceSaleKeys.has(saleKeyRef)) ||
+          (saleKeyNum && seenInvoiceSaleKeys.has(saleKeyNum))
+        ) {
+          seenIds.add(tx.id);
+          duplicateIds.push(tx.id);
+          continue;
+        }
+
+        if (saleKeyRef) seenInvoiceSaleKeys.add(saleKeyRef);
+        if (saleKeyNum) seenInvoiceSaleKeys.add(saleKeyNum);
+      }
+    }
+
+    seenIds.add(tx.id);
+    unique.push(tx);
+  }
+
+  unique.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+  return { unique, duplicateIds };
+}
